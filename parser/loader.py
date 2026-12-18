@@ -1,0 +1,172 @@
+import hashlib
+import json
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import UUID
+
+import aoe2rec_py
+
+from .binary_decoder import decode_build, interrupt_ids, tactical_selection
+from .constants import CIV_NAMES, MAPS_CATALOG
+from .models import GameEvent, PlayerInfo, ReplayData
+
+
+class UnsupportedReplay(ValueError):
+	"""Recording lacks a continuous, complete time base."""
+
+
+def select_player(players: list[PlayerInfo], name: str) -> PlayerInfo:
+	matches = [p for p in players if p.name.strip().casefold() == name.strip().casefold()]
+	if len(matches) != 1:
+		reason = "Ambiguous" if matches else "Unknown"
+		raise ValueError(f"{reason} player {name!r}. Available: {[p.name for p in players]}")
+	return matches[0]
+
+
+def extract_events(ops, replay_slot, warnings):
+	events = []
+	clock = 0
+	resigned = set()
+	age_message = re.compile(
+		rf"<player_id,{replay_slot},\d+> advanced to the (Feudal|Castle|Imperial) Age\."
+	)
+	for seq, op in enumerate(ops):
+		if "Sync" in op:
+			delta = op["Sync"]["time_increment"]
+			if delta < 0:
+				raise UnsupportedReplay("Non-monotonic sync clock")
+			clock += delta
+		elif "Chat" in op and clock > 0:
+			# Some files begin with stray chat from outside the game at time zero.
+			try:
+				chat = json.loads(op["Chat"]["text"])
+			except (ValueError, KeyError, TypeError):
+				continue
+			if not isinstance(chat, dict) or chat.get("player") != replay_slot:
+				continue
+			match = age_message.fullmatch(str(chat.get("message")))
+			if match:
+				events.append(
+					GameEvent(clock, "SystemAge", {"age": match[1].lower()}, seq, "system")
+				)
+		elif "Action" in op:
+			action = op["Action"]
+			t = action["world_time"]
+			for kind, payload in action["action_data"].items():
+				if not isinstance(payload, dict):
+					continue
+				actor = payload.get("player_id")
+				if kind == "Resign":
+					resigned.add(actor)
+				if actor != replay_slot:
+					continue
+				if kind in ("Stance", "Formation", "Patrol") and "data" in payload:
+					payload = {**payload, **tactical_selection(kind, payload["data"])}
+				if kind in ("Stop", "Delete") and "data" in payload:
+					payload = {**payload, "unit_ids": interrupt_ids(kind, payload["data"])}
+				if kind == "Build":
+					try:
+						payload = {**payload, **decode_build(payload["data"])}
+					except (KeyError, ValueError, TypeError):
+						warnings.append(
+							f"Invalid Build at {t} ms. Farm and movement coverage incomplete."
+						)
+				events.append(GameEvent(t, kind, payload, seq))
+	if clock <= 0 or not ops or "PostGame" not in ops[-1]:
+		raise UnsupportedReplay("Incomplete recording (missing duration or postgame)")
+	for block in ops[-1]["PostGame"].get("blocks", []):
+		end = block.get("WorldTime", {}).get("world_time")
+		if end is not None and end != clock:
+			raise UnsupportedReplay("Postgame time disagrees with sync clock")
+	events = [
+		e for e in events if 0 <= e.time_ms < clock or (e.time_ms == clock and e.source == "system")
+	]
+	events.sort(key=lambda e: (e.time_ms, e.seq))
+	return events, clock, resigned
+
+
+def load_replay_for_player(rec_path: str | Path, player_name: str) -> ReplayData:
+	path = Path(rec_path)
+	raw = path.read_bytes()
+	try:
+		chapters = aoe2rec_py.parse_rec(raw)["chapters"]
+	except BaseException as exc:
+		# The native decoder can raise PyO3 PanicException on truncated data.
+		if type(exc).__name__ != "PanicException" and not isinstance(exc, Exception):
+			raise
+		raise ValueError("Invalid replay data") from exc
+	if not chapters:
+		raise ValueError("Invalid recording (no chapters)")
+	if len(chapters) != 1:
+		raise UnsupportedReplay("Expected exactly one chapter")
+	chapter = chapters[0]
+	header = chapter["zheader"]
+	if header["replay"]["world_time"] or header.get("initial", {}).get("restore_time"):
+		raise UnsupportedReplay("Restored recording")
+	settings = header["game_settings"]
+	humans = [p for p in settings["players"] if p["player_type"] == 2]
+	players = []
+	teams = set()
+	for p in humans:
+		civ = p["civ_id"]
+		slot = p["player_number"]
+		color = p.get("color_id")
+		profile = p.get("profile_id") or 0
+		players.append(
+			PlayerInfo(
+				p["name"],
+				slot,
+				civ,
+				CIV_NAMES.get(civ, f"Civ #{civ}"),
+				profile if profile > 0 else None,
+				color_number=color + 1 if isinstance(color, int) and 0 <= color < 8 else None,
+			)
+		)
+		team = p["resolved_team_id"]
+		teams.add(team if team > 1 else -slot)
+	target = select_player(players, player_name)
+	warnings = []
+	events, duration, resigned = extract_events(chapter["operations"], target.replay_slot, warnings)
+	match_type = "undefined"
+	if len(teams) == 2 and len(humans) == len(settings["players"]):
+		if len(players) == 2:
+			match_type = "1v1"
+			# A lone resignation resolves a duel. Team games require stronger evidence.
+			if len(resigned) == 1 and resigned <= {p.replay_slot for p in players}:
+				for p in players:
+					p.winner = p.replay_slot not in resigned
+		else:
+			match_type = "team"
+	# Only postgame Elo is exposed by this decoder. Leave elo_start unset.
+	guid = bytes(settings.get("guid") or [])
+	match_uuid = (
+		str(UUID(bytes_le=guid))
+		if len(guid) == 16 and any(guid)
+		else hashlib.sha256(raw).hexdigest()
+	)
+	map_id = settings.get("resolved_map_id") or settings.get("selected_map_id")
+	meta = MAPS_CATALOG.get(map_id, {})
+	initial_age = {2: "dark", 3: "feudal", 4: "castle", 5: "imperial"}.get(
+		settings.get("starting_age_id")
+	)
+	if not initial_age:
+		warnings.append("Unknown starting age. Age statistics unavailable.")
+	return ReplayData(
+		match_uuid=match_uuid,
+		file_name=path.name,
+		played_at=datetime.fromtimestamp(settings["timestamp"], UTC).isoformat(),
+		duration_ms=duration,
+		target_player=target,
+		all_players=players,
+		events=events,
+		initial_age=initial_age,
+		game_build=header.get("build"),
+		game_map_id=map_id,
+		map_name=meta.get("name", f"Map #{map_id}" if map_id is not None else "Unknown"),
+		map_openness=meta.get("openness", "unknown"),
+		map_water_type=meta.get("water_type", "unknown"),
+		match_type=match_type,
+		is_rated=bool(settings.get("ranked")),
+		warnings=warnings,
+	)

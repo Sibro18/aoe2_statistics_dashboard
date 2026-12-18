@@ -1,0 +1,42 @@
+# Local recordings and generated SQLite databases
+/replays/*
+!/replays/.gitkeep
+/data/
+*.aoe2record
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+
+# Python environment, build output and test caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage*
+htmlcov/
+
+# Machine-specific configuration
+.vscode/
+.idea/
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+.aws/
+.ssh/
+.codex/
+.agents/
+*.pem
+*.key
+id_ed25519*
+id_rsa*

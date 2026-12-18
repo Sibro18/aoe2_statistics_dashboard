@@ -1,0 +1,97 @@
+BUILDING_FARM = 50
+UNIT_VILLAGER = 83
+ECONOMIC_UNITS = {UNIT_VILLAGER, 13, 17, 128}
+NON_COMBAT_UNITS = ECONOMIC_UNITS | {545}  # Transport Ship
+VILLAGER_BASE_SPEED = 0.8
+SPAM_TIME_THRESHOLD_MS = 320
+SPAM_DIST_THRESHOLD_TILES = 2.0
+SPAM_COMMAND_TYPES = ("Move", "Interact", "Patrol", "Guard")
+AGES = ("dark", "feudal", "castle", "imperial")
+AGE_TECHS = {101: "feudal", 102: "castle", 103: "imperial"}
+
+# Карты DE (дополняется по мере игр)
+MAPS_CATALOG: dict[int, dict[str, str]] = {
+	9: {"name": "Arabia", "openness": "open", "water_type": "land"},
+	29: {"name": "Arena", "openness": "closed", "water_type": "land"},
+	12: {"name": "Black Forest", "openness": "closed", "water_type": "land"},
+	20: {"name": "Ghost Lake", "openness": "semi-closed", "water_type": "land"},
+	27: {"name": "Four Lakes", "openness": "open", "water_type": "hybrid"},
+	16: {"name": "Nomad", "openness": "open", "water_type": "hybrid"},
+	18: {"name": "Islands", "openness": "closed", "water_type": "water"},
+	216: {"name": "Arabian Desert", "openness": "open", "water_type": "land"},
+	13: {"name": "Coastal", "openness": "open", "water_type": "hybrid"},
+	14: {"name": "Continental", "openness": "open", "water_type": "hybrid"},
+	17: {"name": "Highland", "openness": "semi-closed", "water_type": "land"},
+	19: {"name": "Mediterranean", "openness": "open", "water_type": "hybrid"},
+	21: {"name": "Oasis", "openness": "semi-closed", "water_type": "land"},
+	23: {"name": "Rivers", "openness": "semi-closed", "water_type": "hybrid"},
+	25: {"name": "Scandinavia", "openness": "open", "water_type": "hybrid"},
+	31: {"name": "Golden Pit", "openness": "open", "water_type": "land"},
+	33: {"name": "Hideout", "openness": "closed", "water_type": "land"},
+	44: {"name": "Golden Swamp", "openness": "open", "water_type": "hybrid"},
+	49: {"name": "Acropolis", "openness": "open", "water_type": "land"},
+	51: {"name": "Baltic", "openness": "open", "water_type": "hybrid"},
+	56: {"name": "Hill Fort", "openness": "closed", "water_type": "land"},
+	59: {"name": "Lombardia", "openness": "open", "water_type": "land"},
+	60: {"name": "Steppe", "openness": "open", "water_type": "land"},
+	61: {"name": "Valley", "openness": "open", "water_type": "land"},
+	62: {"name": "MegaRandom", "openness": "unknown", "water_type": "unknown"},
+	67: {"name": "Serengeti", "openness": "open", "water_type": "land"},
+	68: {"name": "Socotra", "openness": "open", "water_type": "land"},
+	71: {"name": "Kilimanjaro", "openness": "open", "water_type": "land"},
+	72: {"name": "Mountain Pass", "openness": "open", "water_type": "land"},
+	83: {"name": "Land Nomad", "openness": "open", "water_type": "land"},
+	139: {"name": "Runestones", "openness": "open", "water_type": "land"},
+	140: {"name": "Habitability", "openness": "open", "water_type": "land"},
+	144: {"name": "African Clearing", "openness": "open", "water_type": "hybrid"},
+	147: {"name": "Kawasan", "openness": "open", "water_type": "hybrid"},
+}
+
+# Цивилизации AoE2: DE
+CIV_NAMES: dict[int, str] = {
+	1: "Britons",
+	2: "Franks",
+	3: "Goths",
+	4: "Teutons",
+	5: "Japanese",
+	6: "Chinese",
+	7: "Byzantines",
+	8: "Persians",
+	9: "Saracens",
+	10: "Turks",
+	11: "Vikings",
+	12: "Mongols",
+	13: "Celts",
+	14: "Spanish",
+	15: "Aztecs",
+	16: "Mayans",
+	17: "Huns",
+	18: "Koreans",
+	19: "Italians",
+	20: "Hindustanis",
+	21: "Incas",
+	22: "Magyars",
+	23: "Slavs",
+	24: "Portuguese",
+	25: "Ethiopians",
+	26: "Malians",
+	27: "Berbers",
+	28: "Khmer",
+	29: "Malay",
+	30: "Burmese",
+	31: "Vietnamese",
+	32: "Bulgarians",
+	33: "Tatars",
+	34: "Cumans",
+	35: "Lithuanians",
+	36: "Burgundians",
+	37: "Sicilians",
+	38: "Poles",
+	39: "Bohemians",
+	40: "Dravidians",
+	41: "Bengalis",
+	42: "Gurjaras",
+	43: "Romans",
+	44: "Armenians",
+	45: "Georgians",
+}
