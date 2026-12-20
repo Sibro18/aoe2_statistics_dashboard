@@ -29,7 +29,7 @@ def batches(matches: Iterable[T], size: int, value: Callable[[T], float | None])
     if size < 1:
         raise ValueError('Batch size must be positive')
     # Each metric owns its cohort: missing values must not consume a batch slot.
-    ordered = sorted((m for m in matches if value(m) is not None), key=lambda m: (m.played_at or '', m.match_id))
+    ordered = sorted((m for m in matches if value(m) is not None), key=_chronology_key)
     result = []
     for i in range(0, len(ordered), size):
         chunk = ordered[i:i + size]
@@ -38,6 +38,12 @@ def batches(matches: Iterable[T], size: int, value: Callable[[T], float | None])
         result.append(Batch(len(result) + 1, len(chunk), len(values), median(values) if values else None,
                             min(dates) if dates else '', max(dates) if dates else ''))
     return result
+
+
+def _chronology_key(match):
+    # Keep participant perspectives from the same replay stable, even if the
+    # UI's display order was reversed. Older fixtures may not expose mp.id.
+    return (match.played_at or '', match.match_id, getattr(match, 'match_player_id', 0) or 0)
 
 
 def format_time(ms: float | None) -> str:
@@ -94,7 +100,7 @@ def farm_value(match, farm_no):
 def farm_batch_winrates(matches, size, farm_no):
     """Chronological winrate batches; n counts observed timing + known outcomes."""
     result=[]
-    cohort=sorted((m for m in matches if farm_value(m,farm_no) is not None),key=lambda m:(m.played_at or '',m.match_id))
+    cohort=sorted((m for m in matches if farm_value(m,farm_no) is not None),key=_chronology_key)
     for batch in batches(cohort, size, lambda m: farm_value(m, farm_no)):
         chunk=cohort[(batch.index-1)*size:batch.index*size]
         known=[m for m in chunk if m.player.winner in (0,1)]
@@ -144,3 +150,28 @@ def research_quartiles(matches, tech_id, category, timing, tech_name=None):
         low,high=min(values),max(values); label=f'Q{i+1} {format_time(low)}–{format_time(high)}'
         result.append(ResearchQuartile(label,low,high,n,wins,wins/n*100 if n else None))
     return result, (median(win_values) if win_values else None,len(win_values),median(loss_values) if loss_values else None,len(loss_values))
+
+
+ELO_BRACKETS = ((None, 1000, '< 1000'), (1000, 1200, '1000–1200'),
+                (1200, 1400, '1200–1400'), (1400, 1600, '1400–1600'),
+                (1600, 1800, '1600–1800'), (1800, 2000, '1800–2000'),
+                (2000, None, '2000+'))
+
+
+def elo_bracket_groups(matches, value):
+    """Group valid metric samples by starting Elo; unrated records are omitted."""
+    results=[]
+    for low, high, label in ELO_BRACKETS:
+        sample=[]
+        for match in matches:
+            elo=match.player.elo
+            metric=value(match)
+            if elo is None or metric is None:
+                continue
+            if (low is None and elo < high) or (high is None and elo >= low) or (low is not None and high is not None and low <= elo < high):
+                sample.append(metric)
+        if sample:
+            results.append({'label':label,'n':len(sample),'value':median(sample)})
+        else:
+            results.append({'label':label,'n':0,'value':None})
+    return results

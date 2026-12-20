@@ -14,6 +14,7 @@ CREATE TABLE match_players(id INTEGER PRIMARY KEY,match_id INTEGER,player_id INT
 CREATE TABLE farm_timings(match_player_id INTEGER,farm_no INTEGER,issued_at_ms INTEGER);
 CREATE TABLE apm(match_player_id INTEGER,apm_median REAL,apm_efficiency REAL);
 CREATE TABLE researches(id INTEGER PRIMARY KEY,match_player_id INTEGER,tech_id INTEGER,tech_name TEXT,category TEXT,clicked_at_ms INTEGER,started_at_ms INTEGER,finished_at_ms INTEGER);
+CREATE TABLE epoch_top_units(match_player_id INTEGER,epoch_name TEXT,rank INTEGER,unit_id INTEGER,unit_name TEXT);
 CREATE INDEX research_by_tech ON researches(match_player_id,tech_id,clicked_at_ms);
 INSERT INTO players VALUES(1,'Sibro'),(2,'Opponent'),(3,'Ally'),(4,'Opponent 2');
 INSERT INTO maps VALUES(1,'Arabia'),(2,'Arena');
@@ -26,6 +27,8 @@ INSERT INTO match_players VALUES(1,1,1,1,1,NULL,NULL,1),(2,1,2,2,2,1000,1,2),
 INSERT INTO farm_timings VALUES(1,1,250000),(3,1,220000);
 INSERT INTO apm VALUES(1,50,0.5);
 INSERT INTO researches VALUES(1,1,7,'Feudal Age','age',NULL,NULL,600000);
+INSERT INTO epoch_top_units VALUES(1,'feudal',1,4,'Archer'),(1,'castle',2,5,'Knight'),(2,'feudal',3,4,'Archer');
+INSERT INTO epoch_top_units VALUES(3,'feudal',3,4,'Archer');
 '''
 class DatabaseTests(unittest.TestCase):
     def setUp(self):
@@ -71,3 +74,36 @@ class DatabaseTests(unittest.TestCase):
         self.assertIn('research_by_tech',' '.join(str(tuple(row)) for row in plan))
         self.assertEqual(self.db.conn.execute('PRAGMA temp_store').fetchone()[0],2)
         self.assertEqual(self.db.conn.execute('PRAGMA cache_size').fetchone()[0],-32000)
+    def test_epoch_unit_and_rank_filters_are_correlated_to_perspective(self):
+        # Match 1: target has Archer #1 in Feudal; match 2 has target's Archer only #3.
+        top_one=self.db.matches(Filters(1,unit_epoch='feudal',unit_name='Archer',unit_rank=1))
+        top_three=self.db.matches(Filters(1,unit_epoch='feudal',unit_name='Archer',unit_rank=3))
+        self.assertEqual([m.match_id for m in top_one],[1])
+        self.assertEqual([m.match_id for m in top_three],[2,1])
+        self.assertEqual([m.match_id for m in self.db.matches(Filters(2,unit_epoch='feudal',unit_name='Archer',unit_rank=3))],[1])
+
+    def test_population_is_per_player_perspective_and_elo_filter_inclusive(self):
+        rows=self.db.matches(Filters(None,min_elo=1100,max_elo=1200))
+        # Five perspectives have ratings in this range, including same-game players separately.
+        self.assertEqual(len(rows),7)
+        self.assertTrue(all(1100 <= m.player.elo <= 1200 for m in rows))
+        two=[m for m in rows if m.match_id==2]
+        self.assertEqual({m.player.name for m in two},{'Sibro','Opponent','Ally','Opponent 2'})
+        sibro=next(m for m in two if m.player.name=='Sibro')
+        self.assertEqual({p.name for p in sibro.opponents},{'Opponent','Opponent 2'})
+        ally=next(m for m in two if m.player.name=='Ally')
+        self.assertEqual({p.name for p in ally.opponents},{'Opponent','Opponent 2'})
+        self.assertEqual([m.match_id for m in self.db.matches(Filters(1,min_elo=1200,max_elo=1200))],[5,4,3,2])
+
+    def test_population_unit_scope_and_research_options_use_same_perspective(self):
+        # Add a second technology occurrence to the target's rank-3 unit cohort.
+        self.db.close(); conn=sqlite3.connect(self.path)
+        conn.execute("INSERT INTO researches VALUES(2,7,8,'Bodkin Arrow','military',700000,710000,720000)")
+        conn.commit(); conn.close(); self.db=Database(self.path)
+        top_one=self.db.matches(Filters(1,unit_epoch='feudal',unit_name='Archer',unit_rank=1))
+        top_three=self.db.matches(Filters(1,unit_epoch='feudal',unit_name='Archer',unit_rank=3))
+        self.assertEqual([m.match_id for m in top_one],[1])
+        self.assertEqual([m.match_id for m in top_three],[2,1])
+        self.assertEqual([(m.match_id,m.player.name) for m in self.db.matches(Filters(None,unit_epoch='feudal',unit_name='Archer',unit_rank=1))],[(1,'Sibro')])
+        self.assertEqual([(m.match_id,m.player.name) for m in self.db.matches(Filters(None,unit_epoch='feudal',unit_name='Archer',unit_rank=3))],[(2,'Sibro'),(1,'Opponent'),(1,'Sibro')])
+        rows=list(self.db.selected_research(1,8)); self.assertEqual([r['match_player_id'] for r in rows],[7])

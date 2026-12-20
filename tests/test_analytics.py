@@ -1,6 +1,6 @@
 import unittest
 from dataclasses import dataclass
-from app.analytics import batches, format_time, format_delta, apm_buckets, farm_win_loss, farm_value, farm_batch_winrates, farm_win_loss_values, research_quartiles
+from app.analytics import batches, format_time, format_delta, apm_buckets, farm_win_loss, farm_value, farm_batch_winrates, farm_win_loss_values, research_quartiles, elo_bracket_groups
 from app.db import Match, Person
 
 @dataclass
@@ -74,3 +74,21 @@ class AnalyticsTests(unittest.TestCase):
         tied=[Match(i+1,i+1,f'2026-06-{i+1:02d}',1000,'Arabia',Person('p','c',None,1),researches=[{'tech_id':1,'tech_name':'X','category':'eco','clicked_at_ms':10 if i<8 else i*10}]) for i in range(10)]
         tie_buckets,_=research_quartiles(tied,1,'eco','clicked_at_ms')
         self.assertEqual([b.label.split()[0] for b in tie_buckets],['Q1','Q4'])
+
+    def test_elo_brackets_boundaries_and_unrated_omitted(self):
+        games=[Match(i,i,'2026-01-01',1000,'Arabia',Person('p','c',elo,1),apm={'apm_median':i}) for i,elo in enumerate((999,1000,1199,1200,1400,1600,1800,2000,None),1)]
+        groups=elo_bracket_groups(games,lambda g:g.apm['apm_median'])
+        self.assertEqual([(g['label'],g['n']) for g in groups],[('< 1000',1),('1000–1200',2),('1200–1400',1),('1400–1600',1),('1600–1800',1),('1800–2000',1),('2000+',1)])
+        self.assertNotIn(9,[g['value'] for g in groups if g['value'] is not None])
+
+    def test_tied_match_perspectives_have_stable_chronology_for_batches_and_winrate(self):
+        games=[Match(8,30,'2026-07-02',1000,'Arabia',Person('p3','c',None,1),farms={1:3000}),
+               Match(7,22,'2026-07-01',1000,'Arabia',Person('p2','c',None,0),farms={1:2000}),
+               Match(7,21,'2026-07-01',1000,'Arabia',Person('p1','c',None,1),farms={1:1000})]
+        newest=list(reversed(games))
+        def compact(source):
+            bs=batches(source,2,lambda m:m.farms.get(1))
+            wr=farm_batch_winrates(source,2,1)
+            return [(b.games,b.n,b.value,b.start_date,b.end_date) for b in bs],[(b.games,b.n,b.value) for b in wr]
+        self.assertEqual(compact(games),compact(newest))
+        self.assertEqual(compact(games)[0][0][2],1500)

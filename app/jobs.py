@@ -6,7 +6,7 @@ from pathlib import Path
 from statistics import median
 from PySide6.QtCore import QObject, Signal
 from app.db import Database, Filters, Match, Person
-from app.analytics import batches, farm_batch_winrates, farm_value, farm_win_loss_values, apm_buckets, win_loss_metric, format_time, research_quartiles
+from app.analytics import batches, farm_batch_winrates, farm_value, farm_win_loss_values, apm_buckets, win_loss_metric, format_time, research_quartiles, elo_bracket_groups
 
 
 def _match_dict(match):
@@ -15,7 +15,15 @@ def _match_dict(match):
 
 def _match_columns(m):
     result={1:'WIN',0:'LOSS',None:'UNKNOWN'}.get(m.player.winner,'UNKNOWN')
-    return [m.played_at,format_time(m.duration_ms),m.map_name,f"{m.player.civ} vs "+(', '.join(o.civ for o in m.opponents) or 'Unknown'),m.player.elo if m.player.elo is not None else 'Unrated',', '.join(str(o.elo) if o.elo is not None else 'Unrated' for o in m.opponents) or 'Unknown',result]
+    opponent_elos=tuple(sorted(o.elo for o in m.opponents if o.elo is not None))
+    return [
+        {'text':m.played_at,'sort':m.played_at},m.player.name,
+        {'text':m.player.elo if m.player.elo is not None else 'Unrated','sort':m.player.elo},
+        {'text':format_time(m.duration_ms),'sort':m.duration_ms},m.map_name,
+        f"{m.player.civ} vs "+(', '.join(o.civ for o in m.opponents) or 'Unknown'),
+        {'text':', '.join(str(o.elo) if o.elo is not None else 'Unrated' for o in m.opponents) or 'Unknown','sort':opponent_elos if opponent_elos else None},
+        {'text':result,'sort':m.player.winner},
+    ]
 
 
 def match_from_dict(data):
@@ -43,6 +51,20 @@ def child_job(db_path, operation, payload):
                     'civs':sorted({m.player.civ for m in matches},key=str.casefold),
                     'opponents':sorted({m.opponent_civ for m in matches},key=str.casefold)}
         finally: db.close()
+    if operation == 'research_options':
+        db=Database(db_path)
+        try:
+            base=Filters(**payload['filters'])
+            unit_scope=Filters(**{**base.__dict__,'unit_name':None,'unit_rank':payload.get('suggestion_rank')})
+            unit_matches=db.matches(unit_scope,include_research=False)
+            scoped=Filters(**{**base.__dict__,'unit_name':payload.get('unit_name')})
+            tech_matches=db.matches(scoped,include_research=True)
+            units=sorted({u['unit_name'] for m in unit_matches for u in m.units
+                          if base.unit_epoch is None or u.get('epoch_name')==base.unit_epoch
+                          if base.unit_rank is None or u.get('rank')==1 or base.unit_rank==3 and u.get('rank') in (1,2,3)},key=str.casefold)
+            techs=sorted({(r['tech_id'],r['tech_name'],r['category']) for m in tech_matches for r in m.researches},key=lambda x:(x[1].casefold(),x[2],x[0]))
+            return {'units':units,'techs':techs}
+        finally: db.close()
     if operation == 'analytics':
         db=Database(db_path)
         try:
@@ -57,7 +79,7 @@ def child_job(db_path, operation, payload):
         if kind == 'farm':
             number=payload['farm_no']; metric=lambda m:farm_value(m,number)
             stats={n:(median([m.farms[n] for m in matches if n in m.farms]) if any(n in m.farms for m in matches) else None,sum(n in m.farms for m in matches)) for n in range(1,16)}
-            return {'trend':[asdict(b) for b in batches(matches,size,metric)],'winrate':[asdict(b) for b in farm_batch_winrates(matches,size,number)],'winloss':farm_win_loss_values(matches,number),'farm_stats':stats}
+            return {'trend':[asdict(b) for b in batches(matches,size,metric)],'brackets':elo_bracket_groups(matches,metric),'winrate':[asdict(b) for b in farm_batch_winrates(matches,size,number)],'winloss':farm_win_loss_values(matches,number),'farm_stats':stats}
         if kind == 'apm':
             keys=payload['metrics']
             series={k:[asdict(b) for b in batches([m for m in matches if m.apm.get(k) is not None],size,lambda m:m.apm[k]*(100 if k=='apm_efficiency' else 1))] for k in keys}
@@ -65,7 +87,8 @@ def child_job(db_path, operation, payload):
             for m in matches:
                 metric=[m.apm.get(k) for k in ('apm_min','apm_median','apm_max','eapm_min','eapm_median','eapm_max')]
                 eff=m.apm.get('apm_efficiency'); table_rows.append(_match_columns(m)+[v if v is not None else '—' for v in metric]+[round(eff*100,1) if eff is not None else '—'])
-            return {'series':series,'buckets':apm_buckets(matches,payload['bucket']),'winloss':{k:win_loss_metric(matches,k) for k in ('apm_median','eapm_median')},'table_rows':table_rows}
+            bracket_series={k:elo_bracket_groups(matches,lambda m,key=k:None if m.apm.get(key) is None else m.apm[key]*(100 if key=='apm_efficiency' else 1)) for k in keys}
+            return {'series':series,'brackets':bracket_series,'buckets':apm_buckets(matches,payload['bucket']),'winloss':{k:win_loss_metric(matches,k) for k in ('apm_median','eapm_median')},'table_rows':table_rows}
         if kind == 'research':
             tech=payload['tech']; tech_id=payload['tech_id']; category=payload.get('category'); key=payload['timing']
             def value(m):
@@ -74,7 +97,7 @@ def child_job(db_path, operation, payload):
             groups=[asdict(b) for b in batches(matches,size,value)]
             quartiles,winloss=research_quartiles(matches,tech_id,category,key,tech)
             rows=[_match_columns(m)+[{'text':format_time(r.get(k)),'sort':r.get(k)} for k in ('clicked_at_ms','started_at_ms','finished_at_ms')] for m in matches for r in m.researches if r.get('tech_name')==tech and (category is None or r.get('category')==category)]
-            return {'trend':groups,'table_rows':rows,'quartiles':[asdict(q) for q in quartiles],'winloss':winloss}
+            return {'trend':groups,'brackets':elo_bracket_groups(matches,value),'table_rows':rows,'quartiles':[asdict(q) for q in quartiles],'winloss':winloss}
         return {'empty':True}
     raise ValueError(f'Unknown child job: {operation}')
 

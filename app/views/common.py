@@ -13,8 +13,22 @@ class TimeAxis(pg.AxisItem):
 class SortableItem(QTableWidgetItem):
     def __lt__(self, other):
         left=self.data(Qt.ItemDataRole.UserRole); right=other.data(Qt.ItemDataRole.UserRole)
-        if isinstance(left,(int,float)) and isinstance(right,(int,float)): return left<right
-        return super().__lt__(other)
+        # Keep a total order even when a column mixes values and NULLs. NULLs
+        # sort after known values ascending (and before them descending).
+        return _sort_key(left, self.text()) < _sort_key(right, other.text())
+
+
+def _sort_key(value, fallback):
+    if value is None:
+        return (1, 0, '')
+    if isinstance(value, bool):
+        return (0, 0, int(value))
+    if isinstance(value, (int, float)):
+        return (0, 0, value)
+    if isinstance(value, (tuple, list)):
+        # Multi-opponent Elo is compared numerically and deterministically.
+        return (0, 1, tuple(_sort_key(v, '') for v in value))
+    return (0, 2, str(value).casefold())
 
 
 def chart(time_axis=False):
@@ -24,6 +38,7 @@ def chart(time_axis=False):
     plot.showGrid(x=True, y=True, alpha=.2)
     for axis_name in ('left','bottom'):
         axis=plot.getAxis(axis_name); axis.setPen(pg.mkPen('#64748b')); axis.setTextPen(pg.mkPen('#334155'))
+        axis.enableAutoSIPrefix(False)
     plot.setLabel('bottom', 'Chronological batch')
     plot.setMinimumHeight(170)
     return plot
@@ -31,12 +46,14 @@ def chart(time_axis=False):
 
 def draw(plot, series):
     plot.clear()
+    plot.setLabel('bottom', 'Chronological batch')
     plot.addLegend(clear=True)
     colors = ['#2563eb', '#d97706', '#059669', '#be185d']
     for index, (name, batches) in enumerate(series):
         points = [b for b in batches if b.value is not None]
         if not points: continue
-        plot.plot([b.index for b in points], [b.value for b in points], pen=pg.mkPen(colors[index % len(colors)], width=2), symbol='o', symbolBrush=colors[index % len(colors)], name=name, connect='finite')
+        xs = [b.index - 1 for b in points]
+        plot.plot(xs, [b.value for b in points], pen=pg.mkPen(colors[index % len(colors)], width=2), symbol='o', symbolBrush=colors[index % len(colors)], name=name, connect='finite')
         for b in points:
             date_range = f'{b.start_date}..{b.end_date}' if b.start_date else 'date unavailable'
             # Keep the canvas clean; the exact dates and sample count are available on hover.
@@ -46,10 +63,38 @@ def draw(plot, series):
             hover_text = f'Batch {b.index} | {date_range} | n={b.n}/{b.games} games | {value_text}'
             spot = pg.ScatterPlotItem(size=14, brush=colors[index % len(colors)], pen=pg.mkPen('w'),
                                       hoverable=True, tip=lambda x, y, data: str(data))
-            spot.setData([b.index], [b.value], data=[hover_text])
+            spot.setData([b.index - 1], [b.value], data=[hover_text])
             plot.addItem(spot)
-    all_batches = series[0][1] if series else []
-    plot.getAxis('bottom').setTicks([[(b.index, str(b.index)) for b in all_batches]])
+    all_batches = max((batches for _,batches in series),key=len,default=[])
+    plot.getAxis('bottom').setTicks([[(i, f'Batch {b.index}') for i,b in enumerate(all_batches)]])
+    if all_batches:
+        plot.setXRange(-0.5, max(0.5, len(all_batches)-0.5), padding=0)
+    else:
+        plot.setXRange(-0.5, 0.5, padding=0)
+    plot.enableAutoRange(axis=pg.ViewBox.XAxis, enable=False)
+
+
+def draw_brackets(plot, groups, *, time_axis=False, name='Metric', colors=None):
+    plot.clear(); plot.addLegend(clear=True); plot.setLabel('bottom','Starting Elo bracket')
+    colors=colors or ['#2563eb']
+    points=[(i,g) for i,g in enumerate(groups) if g.get('value') is not None]
+    for i,g in points:
+        color=colors[i % len(colors)]
+        value=g['value']; label=format_time(value) if time_axis else f'{value:.1f}'
+        item=pg.ScatterPlotItem(size=14,brush=color,pen=pg.mkPen('w'),hoverable=True,
+            tip=lambda x,y,data:str(data))
+        item.setData([i],[value],data=[f"{g['label']} | {name}: {label} | n={g['n']} (unrated excluded)"])
+        plot.addItem(item)
+    plot.addItem(pg.PlotDataItem([i for i,g in points],[g['value'] for i,g in points],pen=pg.mkPen(colors[0],width=2),connect='finite'))
+    plot.getAxis('bottom').setTicks([[(i,g['label']) for i,g in enumerate(groups)]])
+    set_categorical_bounds(plot,len(groups))
+
+
+def set_categorical_bounds(plot, count):
+    """Keep every category visible after switching from a batch chart."""
+    right=max(0.5,count-0.5)
+    plot.setXRange(-0.5,right,padding=0)
+    plot.enableAutoRange(axis=pg.ViewBox.XAxis,enable=False)
 
 
 def summary(name, groups, timing=False, context=''):
@@ -73,6 +118,7 @@ def table(headers):
     result.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
     result.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
     result.setAlternatingRowColors(True)
+    result.setSortingEnabled(False)
     return result
 
 
@@ -89,11 +135,15 @@ def fill(widget, rows, sortable=False):
                 item=SortableItem()
                 if isinstance(value,dict) and 'text' in value:
                     item.setText(str(value['text']))
-                    if value.get('sort') is not None:item.setData(Qt.ItemDataRole.UserRole,value['sort'])
-                elif isinstance(value,(float,int)): item.setData(Qt.ItemDataRole.DisplayRole,value)
-                else: item.setText(str(value))
-                if str(value)=='WIN': item.setForeground(Qt.GlobalColor.darkGreen)
-                elif str(value)=='LOSS': item.setForeground(Qt.GlobalColor.darkRed)
+                    item.setData(Qt.ItemDataRole.UserRole,value.get('sort'))
+                elif isinstance(value,(float,int)):
+                    item.setData(Qt.ItemDataRole.DisplayRole,value)
+                    item.setData(Qt.ItemDataRole.UserRole,value)
+                else:
+                    item.setText(str(value))
+                    item.setData(Qt.ItemDataRole.UserRole,value if value not in ('Unrated','—','Unknown','') else None)
+                if item.text().strip()=='WIN': item.setForeground(Qt.GlobalColor.darkGreen)
+                elif item.text().strip()=='LOSS': item.setForeground(Qt.GlobalColor.darkRed)
                 widget.setItem(i,j,item)
         if start+100 < len(rows): QTimer.singleShot(1,lambda:chunk(start+100))
         elif sortable and isValid(widget) and widget._fill_generation==generation:
@@ -119,9 +169,17 @@ def person(p):
 
 
 def match_columns(m):
-    return [m.played_at, format_time(m.duration_ms), m.map_name, f'{m.player.civ} vs ' + (', '.join(o.civ for o in m.opponents) or 'Unknown'), m.player.elo if m.player.elo is not None else 'Unrated', ', '.join(str(o.elo) if o.elo is not None else 'Unrated' for o in m.opponents) or 'Unknown', outcome(m.player.winner)]
+    opponent_elos=tuple(sorted((o.elo for o in m.opponents if o.elo is not None)))
+    return [
+        {'text':m.played_at,'sort':m.played_at}, m.player.name,
+        {'text':m.player.elo if m.player.elo is not None else 'Unrated','sort':m.player.elo},
+        {'text':format_time(m.duration_ms),'sort':m.duration_ms}, m.map_name,
+        f'{m.player.civ} vs ' + (', '.join(o.civ for o in m.opponents) or 'Unknown'),
+        {'text':', '.join(str(o.elo) if o.elo is not None else 'Unrated' for o in m.opponents) or 'Unknown','sort':opponent_elos if opponent_elos else None},
+        {'text':outcome(m.player.winner),'sort':m.player.winner},
+    ]
 
-BASE_HEADERS = ['Date', 'Duration', 'Map', 'Matchup', 'Player Elo', 'Opponent Elo', 'Result']
+BASE_HEADERS = ['Date', 'Player', 'Player Elo', 'Duration', 'Map', 'Matchup', 'Opponent Elo', 'Result']
 
 
 class TablePopout(QDialog):

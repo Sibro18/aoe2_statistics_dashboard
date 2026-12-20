@@ -1,8 +1,8 @@
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox, QLabel, QStackedWidget
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor, QFont
-from app.analytics import batches, format_time, farm_value, farm_batch_winrates, farm_win_loss_values
-from app.views.common import chart, draw, summary, table, fill, spin, person
+from app.analytics import batches, format_time, farm_value, farm_batch_winrates, farm_win_loss_values, elo_bracket_groups
+from app.views.common import chart, draw, draw_brackets, summary, table, fill, spin, person
 
 class FarmsView(QWidget):
     def __init__(self):
@@ -15,11 +15,12 @@ class FarmsView(QWidget):
         self.header=QLabel(); self.header.setWordWrap(True); self.header.setStyleSheet('background: #eef4fa; border-left: 5px solid #2563eb; padding: 14px; border-radius: 6px;'); s.addWidget(self.header)
         self.table=table(['Farm #','Timing','Since previous farm','Delta vs filtered median (s)']); s.addWidget(self.table)
         trend=QWidget(); t=QVBoxLayout(trend); self.stack.addWidget(trend)
-        controls=QHBoxLayout(); t.addLayout(controls); back=QPushButton('← Back to Match View'); self.metric=QComboBox(); self.metric.addItems([*(f'Farm #{n}' for n in range(1,16)),'Average of Farms 1–15']); self.size=spin()
-        for w in (back,self.metric,self.size): controls.addWidget(w)
+        controls=QHBoxLayout(); t.addLayout(controls); back=QPushButton('← Back to Match View'); self.metric_selector=QComboBox(); self.metric_selector.addItems([*(f'Farm #{n}' for n in range(1,16)),'Average of Farms 1–15']); self.size=spin()
+        self.grouping=QComboBox(); self.grouping.addItems(['Group by Chronological Batches','Group by Elo Brackets'])
+        for w in (back,self.metric_selector,self.size,self.grouping): controls.addWidget(w)
         self.plot=chart(True); t.addWidget(QLabel('Lower line = faster farm placement')); t.addWidget(self.plot); self.summary=QLabel(); self.summary.setWordWrap(True); t.addWidget(self.summary)
         t.addWidget(QLabel('Batch winrate (games with this farm timing and a known outcome)')); self.winplot=chart(); t.addWidget(self.winplot); self.winsummary=QLabel(); self.winsummary.setWordWrap(True); t.addWidget(self.winsummary)
-        self.prev.clicked.connect(lambda: self.move(-1)); self.next.clicked.connect(lambda: self.move(1)); self.selector.currentIndexChanged.connect(self.selected); cross.clicked.connect(lambda: self.stack.setCurrentIndex(1)); back.clicked.connect(lambda: self.stack.setCurrentIndex(0)); self.metric.currentIndexChanged.connect(self.update_trend); self.size.valueChanged.connect(self.update_trend)
+        self.prev.clicked.connect(lambda: self.move(-1)); self.next.clicked.connect(lambda: self.move(1)); self.selector.currentIndexChanged.connect(self.selected); cross.clicked.connect(lambda: self.stack.setCurrentIndex(1)); back.clicked.connect(lambda: self.stack.setCurrentIndex(0)); self.metric_selector.currentIndexChanged.connect(self.update_trend); self.size.valueChanged.connect(self.update_trend); self.grouping.currentIndexChanged.connect(self.update_trend)
     def set_data(self, matches, context):
         self.matches=matches; self.context=context; self.index=0; self.farm_stats=None; self.selector.blockSignals(True); self.selector.clear()
         for i,m in enumerate(matches): self.selector.addItem(f'#{i+1} | {m.played_at} | {person(m.player)} vs {", ".join(person(o) for o in m.opponents) or "Unknown"} | {format_time(m.duration_ms)}')
@@ -60,12 +61,12 @@ class FarmsView(QWidget):
         fill(self.table,rows)
     def update_trend(self):
         if self.async_request is not None:
-            self.async_request('farm',{'size':self.size.value(),'farm_no':self.metric.currentIndex()+1 if self.metric.currentIndex()<15 else None},'farm'); return
+            self.async_request('farm',{'size':self.size.value(),'farm_no':self.metric_selector.currentIndex()+1 if self.metric_selector.currentIndex()<15 else None,'grouping':self.grouping.currentIndex()},'farm'); return
         self.apply_analysis(None)
     def apply_analysis(self,result):
-        idx=self.metric.currentIndex(); number=idx+1 if idx<15 else None
+        idx=self.metric_selector.currentIndex(); number=idx+1 if idx<15 else None
         value=lambda m: farm_value(m, number)
-        name=self.metric.currentText()
+        name=self.metric_selector.currentText()
         if result is None:
             groups=batches(self.matches,self.size.value(),value); wr=farm_batch_winrates(self.matches,self.size.value(),number); w,wn,l,ln=farm_win_loss_values(self.matches,number)
         else:
@@ -73,7 +74,11 @@ class FarmsView(QWidget):
             groups=[Batch(**b) for b in result['trend']]; wr=[Batch(**b) for b in result['winrate']]; w,wn,l,ln=result['winloss']
             self.farm_stats={int(k):(v[0],v[1]) for k,v in result['farm_stats'].items()}
             self.update_single()
-        draw(self.plot,[(name,groups)]); self.summary.setText(summary(name,groups,True,self.context))
+        if result is not None and self.grouping.currentIndex()==1:
+            groups=result['brackets']; draw_brackets(self.plot,groups,time_axis=True,name=name)
+            self.summary.setText(f'{name} by Elo bracket {self.context} | Unrated records excluded: '+', '.join(f"{g['label']} {format_time(g['value'])} (n={g['n']})" for g in groups))
+        else:
+            draw(self.plot,[(name,groups)]); self.summary.setText(summary(name,groups,True,self.context))
         draw(self.winplot,[('Winrate (%)',wr)])
         delta='—' if w is None or l is None else f'{(w-l)/1000:+.0f}s'
         self.winsummary.setText(f'{name} median: Wins = {format_time(w)} (n={wn}) vs. Losses = {format_time(l)} (n={ln}) | Wins minus losses: {delta}. Descriptive association; does not imply causation.')

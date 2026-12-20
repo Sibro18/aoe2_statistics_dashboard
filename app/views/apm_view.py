@@ -2,14 +2,14 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QCheckBox, QLab
 from PySide6.QtCore import Qt
 import pyqtgraph as pg
 from app.analytics import batches, win_loss_metric, apm_buckets
-from app.views.common import chart, draw, summary, table, fill, spin, match_columns, BASE_HEADERS, TablePopout
+from app.views.common import chart, draw, draw_brackets, set_categorical_bounds, summary, table, fill, spin, match_columns, BASE_HEADERS, TablePopout
 
 class ApmView(QWidget):
     def __init__(self):
         super().__init__(); self.matches=[]; self.context=''; self.async_request=None; layout=QVBoxLayout(self)
         splitter=QSplitter(); self.splitter=splitter; splitter.setOrientation(Qt.Orientation.Vertical); layout.addWidget(splitter,1)
         top=QWidget(); top_layout=QVBoxLayout(top); controls=QHBoxLayout(); top_layout.addLayout(controls); self.size=spin(); controls.addWidget(self.size)
-        self.metrics=[]
+        self.grouping=QComboBox(); self.grouping.addItems(['Group by Chronological Batches','Group by Elo Brackets']); controls.addWidget(self.grouping); self.metrics=[]
         for label,key in [('Median APM','apm_median'),('Median eAPM','eapm_median'),('Max APM','apm_max'),('Efficiency (%)','apm_efficiency')]:
             box=QCheckBox(label); box.setChecked(key in ('apm_median','eapm_median')); controls.addWidget(box); box.toggled.connect(self.update_trend); self.metrics.append((box,key))
         self.plot=chart(); top_layout.addWidget(self.plot); self.summary=QLabel(); self.summary.setWordWrap(True); top_layout.addWidget(self.summary)
@@ -23,7 +23,7 @@ class ApmView(QWidget):
         self.bucket_popout=None; self.bucket_popout_button.clicked.connect(self.open_bucket_popout)
         history=QWidget(); history_layout=QVBoxLayout(history); self.popbutton=QPushButton('Open match history'); self.popbutton.clicked.connect(self.open_popout); history_layout.addWidget(self.popbutton); history_layout.addWidget(self.table)
         splitter.addWidget(top); splitter.addWidget(history); splitter.setStretchFactor(0,3); splitter.setStretchFactor(1,2)
-        self.size.valueChanged.connect(self.update_trend); self.bucket_metric.currentIndexChanged.connect(self.update_trend)
+        self.size.valueChanged.connect(self.update_trend); self.bucket_metric.currentIndexChanged.connect(self.update_trend); self.grouping.currentIndexChanged.connect(self.update_trend)
     def open_popout(self):
         if self.popout is None:
             self.popout=TablePopout(self.table,self); self.popout.finished.connect(lambda *_: setattr(self,'popout',None))
@@ -42,7 +42,7 @@ class ApmView(QWidget):
         self.update_trend()
     def update_trend(self):
         if self.async_request is not None:
-            self.async_request('apm',{'size':self.size.value(),'metrics':[key for box,key in self.metrics if box.isChecked()],'bucket':self.bucket_metric.currentData()},'apm'); return
+            self.async_request('apm',{'size':self.size.value(),'metrics':[key for box,key in self.metrics if box.isChecked()],'bucket':self.bucket_metric.currentData(),'grouping':self.grouping.currentIndex()},'apm'); return
         self.apply_analysis(None)
     def apply_analysis(self,result):
         series=[]
@@ -59,7 +59,24 @@ class ApmView(QWidget):
         if result is not None:
             fill(self.table,result['table_rows'],True)
             if self.popout is not None: self.popout.update_rows(self.table)
-        draw(self.plot,series); self.summary.setText('\n'.join(summary(name,b,False,self.context) for name,b in series) or 'Select a metric.')
+        if result is not None and self.grouping.currentIndex()==1:
+            bracket_series=result['brackets']; self.plot.clear(); self.plot.addLegend(clear=True); self.plot.setLabel('bottom','Starting Elo bracket')
+            colors={'apm_median':'#2563eb','eapm_median':'#059669','apm_max':'#d97706','apm_efficiency':'#be185d'}
+            names={key:next((box.text() for box,k in self.metrics if k==key),key) for key in bracket_series}
+            for idx,(key,groups) in enumerate(bracket_series.items()):
+                values=[g['value'] for g in groups]; color=colors.get(key,'#64748b')
+                self.plot.plot(list(range(len(groups))),[v if v is not None else float('nan') for v in values],pen=pg.mkPen(color,width=2),symbol='o',symbolBrush=color,name=names[key])
+                for i,g in enumerate(groups):
+                    if g['value'] is None: continue
+                    spot=pg.ScatterPlotItem(size=14,brush=color,pen=pg.mkPen('w'),hoverable=True,tip=lambda x,y,data:str(data))
+                    spot.setData([i],[g['value']],data=[f"{g['label']} | {names[key]}: {g['value']:.1f} | n={g['n']} (unrated excluded)"]); self.plot.addItem(spot)
+            first=next(iter(bracket_series.values()),[]); self.plot.getAxis('bottom').setTicks([[(i,g['label']) for i,g in enumerate(first)]])
+            set_categorical_bounds(self.plot,len(first))
+            lines=[]
+            for key,groups in bracket_series.items():
+                lines.append(key+': '+', '.join('{} {} (n={})'.format(g['label'],g['value'] if g['value'] is not None else '—',g['n']) for g in groups))
+            self.summary.setText(('\n'.join(lines) or 'No rated samples.')+'\nUnrated records excluded from Elo brackets.')
+        else: draw(self.plot,series); self.summary.setText('\n'.join(summary(name,b,False,self.context) for name,b in series) or 'Select a metric.')
         buckets=apm_buckets(self.matches,self.bucket_metric.currentData()) if result is None else result['buckets']; fill(self.correlation,[[label,n,'—' if rate is None else f'{rate:.1f}%'] for label,n,rate in buckets])
         if self.bucket_popout is not None: self.bucket_popout.update_rows(self.correlation)
         self.winrate_plot.clear(); self.winrate_plot.setYRange(-8,112); self.winrate_plot.addItem(pg.BarGraphItem(x=list(range(len(buckets))),height=[rate or 0 for _,_,rate in buckets],width=.6,brush='#2563eb'))

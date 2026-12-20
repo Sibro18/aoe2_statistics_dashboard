@@ -2,7 +2,9 @@ import unittest
 import time
 import numpy as np
 from PySide6.QtWidgets import QApplication, QSplitter
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QPoint
+from PySide6.QtTest import QTest
+import pyqtgraph as pg
 from app.db import Match, Person
 from app.views.farms_view import FarmsView
 from app.analytics import Batch
@@ -77,6 +79,107 @@ class ViewRegressionTests(unittest.TestCase):
         self.assertIn('n=1/2 games',fake.text)
         spot.getViewBox=original_viewbox
         plot.close()
+
+    def test_batch_chart_uses_spread_numeric_x_positions_and_bounds(self):
+        plot=chart(True)
+        values=[Batch(i,4,4,60000*i,'2026-01-01','2026-01-04') for i in range(1,5)]
+        draw(plot,[('Research',values)])
+        self.app.processEvents()
+        series=[item for item in plot.items() if isinstance(item,pg.PlotDataItem) and item.name()=='Research']
+        self.assertEqual(series[0].getData()[0].tolist(),[0,1,2,3])
+        self.assertEqual(plot.getAxis('bottom')._tickLevels[0],[(0,'Batch 1'),(1,'Batch 2'),(2,'Batch 3'),(3,'Batch 4')])
+        self.assertEqual(plot.getViewBox().viewRange()[0],[-0.5,3.5])
+        draw(plot,[('Research',[values[0]])]); self.app.processEvents()
+        self.assertEqual(plot.getViewBox().viewRange()[0],[-0.5,0.5])
+        plot.close()
+
+    def test_research_quartile_axis_bounds_and_full_winrate_labels(self):
+        view=ResearchView()
+        view.resize(1350,850); view.quartile_plot.setMinimumHeight(175); view.show()
+        view.apply_analysis({'trend':[],'table_rows':[],'quartiles':[
+            {'label':'Fast','n':4,'wins':4,'winrate':100.0},{'label':'Q2','n':4,'wins':4,'winrate':100.0},
+            {'label':'Q3','n':4,'wins':2,'winrate':50.0},{'label':'Slow','n':4,'wins':0,'winrate':0.0}],
+            'winloss':(1000,4,2000,4)})
+        self.app.processEvents()
+        self.assertEqual(view.quartile_plot.getViewBox().viewRange()[0],[-0.6,3.6])
+        self.assertEqual(view.quartile_plot.getViewBox().viewRange()[1],[0.0,118.0])
+        self.assertEqual(view.quartile_plot.getAxis('left')._tickLevels[0],[(0,'0'),(20,'20'),(40,'40'),(60,'60'),(80,'80'),(100,'100')])
+        labels=[i for i in view.quartile_plot.items() if i.__class__.__name__=='TextItem' and '100.0%' in i.toPlainText()]
+        self.assertEqual(len(labels),2)
+        bounds=view.quartile_plot.getViewBox().sceneBoundingRect()
+        self.assertTrue(all(bounds.contains(item.sceneBoundingRect()) for item in labels),[(item.toPlainText(),item.sceneBoundingRect(),bounds) for item in labels])
+        view.close()
+
+    def test_batch_bracket_and_single_batch_ranges_restore_across_views(self):
+        def bracket_rows():
+            return [{'label':str(i),'value':60_000+i*1000,'n':4} for i in range(7)]
+        one={'index':1,'n':2,'games':2,'value':60_000,'start_date':'2026-01-01','end_date':'2026-01-02'}
+        farm=FarmsView(); farm.resize(1350,850); farm.show()
+        self.assertTrue(callable(farm.metric))
+        farm_result={'trend':[one],'winrate':[one],'brackets':bracket_rows(),'winloss':(60_000,1,None,0),'farm_stats':{str(i):(60_000,1) for i in range(1,16)}}
+        farm.grouping.blockSignals(True); farm.grouping.setCurrentIndex(1); farm.grouping.blockSignals(False); farm.apply_analysis(farm_result); self.app.processEvents()
+        self.assertEqual(farm.plot.getViewBox().viewRange()[0],[-0.5,6.5])
+        farm.grouping.blockSignals(True); farm.grouping.setCurrentIndex(0); farm.grouping.blockSignals(False); farm.apply_analysis(farm_result); self.app.processEvents()
+        self.assertEqual(farm.plot.getViewBox().viewRange()[0],[-0.5,0.5])
+
+        apm=ApmView(); apm.resize(1350,850); apm.show()
+        apm_brackets={key:bracket_rows() for key in ('apm_median','eapm_median')}
+        apm_result={'series':{key:[one] for key in apm_brackets},'brackets':apm_brackets,'table_rows':[],
+                    'buckets':[],'winloss':{'apm_median':(60,1,None,0),'eapm_median':(50,1,None,0)}}
+        apm.grouping.blockSignals(True); apm.grouping.setCurrentIndex(1); apm.grouping.blockSignals(False); apm.apply_analysis(apm_result); self.app.processEvents()
+        self.assertEqual(apm.plot.getViewBox().viewRange()[0],[-0.5,6.5])
+        apm.grouping.blockSignals(True); apm.grouping.setCurrentIndex(0); apm.grouping.blockSignals(False); apm.apply_analysis(apm_result); self.app.processEvents()
+        self.assertEqual(apm.plot.getViewBox().viewRange()[0],[-0.5,0.5])
+
+        research=ResearchView(); research.resize(1350,850); research.show()
+        match=Match(1,1,'2026-01-01',1000,'Arabia',Person('p','c',1200,1),researches=[{'tech_id':1,'tech_name':'Castle Age','category':'age','clicked_at_ms':60_000,'started_at_ms':60_000,'finished_at_ms':60_000}])
+        research.set_data([match],'fixture')
+        research_result={'trend':[one],'brackets':bracket_rows(),'table_rows':[],'quartiles':[],'winloss':(60_000,1,None,0)}
+        research.grouping.blockSignals(True); research.grouping.setCurrentIndex(1); research.grouping.blockSignals(False); research.apply_analysis(research_result); self.app.processEvents()
+        self.assertEqual(research.plot.getViewBox().viewRange()[0],[-0.5,6.5])
+        research.grouping.blockSignals(True); research.grouping.setCurrentIndex(0); research.grouping.blockSignals(False); research.apply_analysis(research_result); self.app.processEvents()
+        self.assertEqual(research.plot.getViewBox().viewRange()[0],[-0.5,0.5])
+        farm.close(); apm.close(); research.close()
+
+    def test_real_win_loss_rows_keep_badges_and_research_popout_clears(self):
+        from PySide6.QtGui import QColor
+        from app.jobs import _match_columns
+        games=[Match(i,i,f'2026-01-0{i}',1000,'Arabia',Person('p','c',1200,winner),apm={'apm_median':i}) for i,winner in ((1,1),(2,0))]
+        apm=ApmView(); apm.apply_analysis({'series':{},'brackets':{},'table_rows':[_match_columns(m)+[m.apm['apm_median']] for m in games], 'buckets':[], 'winloss':{'apm_median':(1,1,2,1),'eapm_median':(None,0,None,0)}})
+        apm.open_popout()
+        for widget in (apm.table,apm.popout.copy):
+            self.assertEqual(widget.item(0,7).text(),'WIN'); self.assertEqual(widget.item(0,7).foreground().color(),QColor(Qt.GlobalColor.darkGreen))
+            self.assertEqual(widget.item(1,7).text(),'LOSS'); self.assertEqual(widget.item(1,7).foreground().color(),QColor(Qt.GlobalColor.darkRed))
+        research=ResearchView(); research.set_data([Match(1,1,'2026-01-01',1000,'Arabia',Person('p','c',1200,1),researches=[{'tech_id':1,'tech_name':'Castle Age','category':'age','clicked_at_ms':1000,'started_at_ms':2000,'finished_at_ms':3000}])],'fixture')
+        research.open_popout(); self.assertEqual(research.popout.copy.rowCount(),1)
+        research.set_data([],'empty'); self.assertEqual(research.popout.copy.rowCount(),0)
+        apm.close(); research.close()
+
+    def test_apm_and_research_tables_sort_each_column_and_popout_copies_roles(self):
+        from app.views.common import fill, TablePopout
+        headers=['Date','Player','Player Elo','Duration','Map','Matchup','Opponent Elo','Result','Extra A','Extra B','Extra C']
+        keys=[
+            ['2026-01-02','2026-01-01',None],['zeta','alpha',None],[10,9,None],[3600000,3540000,None],
+            ['Arabia','Arena',None],['Zulu','Archer',None],[(10,),(9,),None],[1,0,None],[10,9,None],[60000,59000,None],[75.0,9.0,None]
+        ]
+        rows=[]
+        for rid in range(3):
+            rows.append([{'text':str(keys[col][rid]) if keys[col][rid] is not None else 'Unrated','sort':keys[col][rid]} for col in range(len(headers))])
+        apm=ApmView(); apm.table.setColumnCount(len(headers)); apm.table.setHorizontalHeaderLabels(headers); fill(apm.table,rows,True)
+        research=ResearchView(); research.table.setColumnCount(len(headers)); research.table.setHorizontalHeaderLabels(headers); fill(research.table,rows,True)
+        apm.open_popout(); research.open_popout()
+        for widget in (apm.table,apm.popout.copy,research.table,research.popout.copy):
+            self.app.processEvents()
+            for col in range(widget.columnCount()):
+                widget.horizontalHeader().setSortIndicator(-1,Qt.SortOrder.AscendingOrder)
+                QTest.mouseClick(widget.horizontalHeader().viewport(),Qt.MouseButton.LeftButton,pos=QPoint(widget.horizontalHeader().sectionViewportPosition(col)+widget.horizontalHeader().sectionSize(col)//2,10))
+                self.app.processEvents()
+                # Every test column has a defined numeric/string key with NULL last.
+                ordered=[widget.item(r,col).data(Qt.ItemDataRole.UserRole) for r in range(widget.rowCount())]
+                self.assertEqual(ordered[-1],None)
+                known=[v for v in ordered if v is not None]
+                self.assertEqual(known,sorted(known))
+        apm.close(); research.close()
 
     def test_winrate_labels_stay_inside_axis_for_zero_full_and_empty_buckets(self):
         view=ApmView()
