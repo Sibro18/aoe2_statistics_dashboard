@@ -5,8 +5,8 @@ from pathlib import Path
 
 from parser.analyzers import analyze
 from parser.database import DEFAULT_DB, MatchDatabase
-from parser.loader import UnsupportedReplay, load_replay_for_player
-from parser.models import Activity, Analysis, ReplayData
+from parser.loader import UnsupportedReplay, load_replay, select_player
+from parser.models import Analysis, ReplayData
 
 
 def elapsed(ms: int | None) -> str:
@@ -15,25 +15,12 @@ def elapsed(ms: int | None) -> str:
 	return f"{ms // 60000:02d}:{ms // 1000 % 60:02d}"
 
 
-def activity_report(counts: Activity, duration_ms: int):
-	stats = counts.summary(duration_ms)
-	coverage = stats["coverage"]
-	if not coverage:
-		print("    Experimental activity unavailable (no classified commands)")
-		return
-	print(
-		f"    Experimental military/eco APM {stats['military_apm']:.1f}/{stats['eco_apm']:.1f}"
-		f" | military share of classified actions {stats['military_share']:.1%} | coverage {coverage:.1%}"
-		f" ({counts.military + counts.eco} classified, {counts.other} other)"
-	)
-
-
-def report(replay: ReplayData, result: Analysis, match_id: int) -> None:
+def report(replay: ReplayData, result: Analysis, match_id: int, display_name: str) -> None:
 	p = replay.target_player
 	display = f"color P{p.color_number}" if p.color_number is not None else "color unknown"
 	status = {True: "win", False: "loss", None: "result unknown"}[p.winner]
 	print(
-		f"[OK #{match_id}] {replay.file_name} | {p.name} ({display}, slot {p.replay_slot}) | {replay.match_type} | "
+		f"[OK #{match_id}] {replay.file_name} | {display_name} ({display}, slot {p.replay_slot}) | {replay.match_type} | "
 		f"{replay.map_name} | {p.civ_name} | {status} | {elapsed(replay.duration_ms)}"
 	)
 	a = result.apm
@@ -46,17 +33,23 @@ def report(replay: ReplayData, result: Analysis, match_id: int) -> None:
 		)
 	else:
 		print("  APM unavailable (no full minutes)")
-	activity_report(result.activity, replay.duration_ms)
 	print(
-		"  Farm orders:",
+		"  Farm placement estimates:",
 		", ".join(f"#{f.farm_no} {elapsed(f.issued_at_ms)}" for f in result.farm_timings) or "none",
 	)
-	print("  Upgrades (last click -> completion, estimates use nominal duration):")
+	if result.farm_incomplete:
+		print("  Farm estimates are incomplete: a build command was invalid or undecodable.")
+	print("  Upgrades (last click -> start -> finish, estimates include modeled queue delays):")
 	if not result.researches:
 		print("    No research recorded")
 	for r in result.researches:
+		location = r.building_type or "unknown building"
+		if r.building_id is not None:
+			location += f" #{r.building_id}"
+		source = f", {r.timing_source}" if r.timing_source else ""
 		print(
-			f"    {r.tech_name}: {elapsed(r.clicked_at_ms)} -> {elapsed(r.finished_at_ms)} ({r.outcome})"
+			f"    {r.tech_name} | {location} | {elapsed(r.clicked_at_ms)} -> "
+			f"{elapsed(r.started_at_ms)} -> {elapsed(r.finished_at_ms)} ({r.status}{source})"
 		)
 	if not result.epochs:
 		print("  Age statistics unavailable")
@@ -64,37 +57,30 @@ def report(replay: ReplayData, result: Analysis, match_id: int) -> None:
 		print(
 			f"  {ep.epoch_name.title()} Age {elapsed(ep.start_ms)}–{elapsed(ep.end_ms)} ({ep.start_source})"
 		)
-		activity_report(
-			Activity(ep.military_actions, ep.eco_actions, ep.other_actions), ep.end_ms - ep.start_ms
-		)
-		if ep.epoch_name != "dark":
-			names = [row.unit_name for row in result.units if row.epoch_name == ep.epoch_name]
-			print("    Most queued military units:", ", ".join(names) or "none identified")
-	m = result.movement
-	walk = (
-		"unavailable"
-		if m.estimated_walk_sec is None
-		else f"{m.estimated_walk_sec:.1f} villager-seconds"
-	)
-	print(
-		f"  Estimated walking from orders: {walk} ({m.tracked_villagers} tracked, {m.segment_count} segments)"
-	)
-	for message in result.warnings:
-		print(f"  Warning: {message}")
+		names = [row.unit_name for row in result.units if row.epoch_name == ep.epoch_name]
+		print("    Most queued military units:", ", ".join(names) or "none identified")
 
 
-def process_replay_file(rec_path: Path, player_name: str, db: MatchDatabase, *, reanalyze=False):
-	replay = load_replay_for_player(rec_path, player_name)
-	result = analyze(replay)
-	match_id = db.save_parsed_match(replay, result, reanalyze=reanalyze)
+def process_replay_file(
+	rec_path: Path, player_name: str | None, db: MatchDatabase, *, reanalyze=False
+):
+	perspectives = load_replay(rec_path)
+	players = perspectives[0].all_players
+	target = select_player(players, player_name) if player_name is not None else None
+	results = [(r, analyze(r)) for r in perspectives]
+	match_id = db.save_participants(results, reanalyze=reanalyze)
 	if match_id is None:
 		print(f"[SKIP] {rec_path.name} already imported")
-	else:
-		report(replay, result, match_id)
+		return
+	names = db.participant_names(match_id)
+	print("Participants:", ", ".join(f"{names[p.replay_slot]} ({p.civ_name})" for p in players))
+	for replay, result in results:
+		if target is None or target == replay.target_player:
+			report(replay, result, match_id, names[replay.target_player.replay_slot])
 
 
 def import_path(
-	target_path: str | Path, player_name: str, db_path=DEFAULT_DB, *, reanalyze=False
+	target_path: str | Path, player_name: str | None, db_path=DEFAULT_DB, *, reanalyze=False
 ) -> int:
 	"""Run a batch, returning the number of failed files."""
 	path = Path(target_path)
@@ -133,14 +119,32 @@ def main():
 		default=Path(__file__).resolve().parent / "replays",
 		help="Replay file or directory",
 	)
-	cli.add_argument("--player", default="Sibro")
+	selection = cli.add_mutually_exclusive_group()
+	selection.add_argument(
+		"--player",
+		default="Sibro",
+		help="Require this player and print their report. Store all human participants.",
+	)
+	selection.add_argument(
+		"--all-players",
+		action="store_true",
+		help="Import without a name filter and print every human participant",
+	)
 	cli.add_argument("--db", default=DEFAULT_DB)
 	cli.add_argument(
 		"--reanalyze", action="store_true", help="Replace metrics for existing matches"
 	)
 	args = cli.parse_args()
 	try:
-		return int(import_path(args.path, args.player, args.db, reanalyze=args.reanalyze) > 0)
+		return int(
+			import_path(
+				args.path,
+				None if args.all_players else args.player,
+				args.db,
+				reanalyze=args.reanalyze,
+			)
+			> 0
+		)
 	except (ValueError, OSError, sqlite3.Error) as exc:
 		cli.error(str(exc))
 

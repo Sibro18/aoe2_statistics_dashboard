@@ -24,12 +24,13 @@ def select_player(players: list[PlayerInfo], name: str) -> PlayerInfo:
 	return matches[0]
 
 
-def extract_events(ops, replay_slot, warnings):
-	events = []
+def _partition_events(ops, slots):
+	"""Route one decoded stream by replay slot using the shared sync clock."""
+	events = {slot: [] for slot in slots}
 	clock = 0
 	resigned = set()
 	age_message = re.compile(
-		rf"<player_id,{replay_slot},\d+> advanced to the (Feudal|Castle|Imperial) Age\."
+		r"<player_id,(\d+),\d+> advanced to the (Feudal|Castle|Imperial) Age\."
 	)
 	for seq, op in enumerate(ops):
 		if "Sync" in op:
@@ -43,12 +44,12 @@ def extract_events(ops, replay_slot, warnings):
 				chat = json.loads(op["Chat"]["text"])
 			except (ValueError, KeyError, TypeError):
 				continue
-			if not isinstance(chat, dict) or chat.get("player") != replay_slot:
+			if not isinstance(chat, dict) or chat.get("player") not in events:
 				continue
 			match = age_message.fullmatch(str(chat.get("message")))
-			if match:
-				events.append(
-					GameEvent(clock, "SystemAge", {"age": match[1].lower()}, seq, "system")
+			if match and int(match[1]) == chat["player"]:
+				events[chat["player"]].append(
+					GameEvent(clock, "SystemAge", {"age": match[2].lower()}, seq, "system")
 				)
 		elif "Action" in op:
 			action = op["Action"]
@@ -59,7 +60,7 @@ def extract_events(ops, replay_slot, warnings):
 				actor = payload.get("player_id")
 				if kind == "Resign":
 					resigned.add(actor)
-				if actor != replay_slot:
+				if actor not in events:
 					continue
 				if kind in ("Stance", "Formation", "Patrol") and "data" in payload:
 					payload = {**payload, **tactical_selection(kind, payload["data"])}
@@ -69,24 +70,51 @@ def extract_events(ops, replay_slot, warnings):
 					try:
 						payload = {**payload, **decode_build(payload["data"])}
 					except (KeyError, ValueError, TypeError):
-						warnings.append(
-							f"Invalid Build at {t} ms. Farm and movement coverage incomplete."
-						)
-				events.append(GameEvent(t, kind, payload, seq))
+						# Preserve the order for APM. The farm analyzer will mark coverage incomplete and continue.
+						payload = {**payload, "building_id": None}
+				events[actor].append(GameEvent(t, kind, payload, seq))
 	if clock <= 0 or not ops or "PostGame" not in ops[-1]:
 		raise UnsupportedReplay("Incomplete recording (missing duration or postgame)")
 	for block in ops[-1]["PostGame"].get("blocks", []):
 		end = block.get("WorldTime", {}).get("world_time")
 		if end is not None and end != clock:
 			raise UnsupportedReplay("Postgame time disagrees with sync clock")
-	events = [
-		e for e in events if 0 <= e.time_ms < clock or (e.time_ms == clock and e.source == "system")
-	]
-	events.sort(key=lambda e: (e.time_ms, e.seq))
+	for slot, stream in events.items():
+		events[slot] = sorted(
+			(
+				e
+				for e in stream
+				if 0 <= e.time_ms < clock or (e.time_ms == clock and e.source == "system")
+			),
+			key=lambda e: (e.time_ms, e.seq),
+		)
 	return events, clock, resigned
 
 
-def load_replay_for_player(rec_path: str | Path, player_name: str) -> ReplayData:
+def extract_events(ops, replay_slot):
+	streams, duration, resigned = _partition_events(ops, {replay_slot})
+	return streams[replay_slot], duration, resigned
+
+
+def _duel_ratings(postgame):
+	"""The DE leaderboard uses zero-based slots. All six manual duel checks agree."""
+	boards = [
+		board
+		for block in postgame.get("blocks", [])
+		for board in block.get("Leaderboards", {}).get("leaderboards", [])
+	]
+	if len(boards) != 1:
+		return {}
+	ratings = {}
+	for player in boards[0].get("players", []):
+		index, elo = player.get("player_number"), player.get("elo")
+		if not isinstance(index, int) or index < 0 or not isinstance(elo, int) or elo <= 0:
+			continue
+		ratings.setdefault(index + 1, set()).add(elo)
+	return {slot: next(iter(values)) for slot, values in ratings.items() if len(values) == 1}
+
+
+def load_replay(rec_path: str | Path) -> list[ReplayData]:
 	path = Path(rec_path)
 	raw = path.read_bytes()
 	try:
@@ -113,6 +141,7 @@ def load_replay_for_player(rec_path: str | Path, player_name: str) -> ReplayData
 		slot = p["player_number"]
 		color = p.get("color_id")
 		profile = p.get("profile_id") or 0
+		team = p["resolved_team_id"]
 		players.append(
 			PlayerInfo(
 				p["name"],
@@ -120,14 +149,15 @@ def load_replay_for_player(rec_path: str | Path, player_name: str) -> ReplayData
 				civ,
 				CIV_NAMES.get(civ, f"Civ #{civ}"),
 				profile if profile > 0 else None,
+				team_id=team if team > 1 else None,
 				color_number=color + 1 if isinstance(color, int) and 0 <= color < 8 else None,
 			)
 		)
-		team = p["resolved_team_id"]
 		teams.add(team if team > 1 else -slot)
-	target = select_player(players, player_name)
-	warnings = []
-	events, duration, resigned = extract_events(chapter["operations"], target.replay_slot, warnings)
+	if not players or len({p.replay_slot for p in players}) != len(players):
+		raise UnsupportedReplay("Missing or duplicate human player slots")
+	slots = {p.replay_slot for p in players}
+	streams, duration, resigned = _partition_events(chapter["operations"], slots)
 	match_type = "undefined"
 	if len(teams) == 2 and len(humans) == len(settings["players"]):
 		if len(players) == 2:
@@ -138,7 +168,10 @@ def load_replay_for_player(rec_path: str | Path, player_name: str) -> ReplayData
 					p.winner = p.replay_slot not in resigned
 		else:
 			match_type = "team"
-	# Only postgame Elo is exposed by this decoder. Leave elo_start unset.
+	if match_type == "1v1" and settings.get("ranked"):
+		ratings = _duel_ratings(chapter["operations"][-1]["PostGame"])
+		for player in players:
+			player.elo = ratings.get(player.replay_slot)
 	guid = bytes(settings.get("guid") or [])
 	match_uuid = (
 		str(UUID(bytes_le=guid))
@@ -150,23 +183,34 @@ def load_replay_for_player(rec_path: str | Path, player_name: str) -> ReplayData
 	initial_age = {2: "dark", 3: "feudal", 4: "castle", 5: "imperial"}.get(
 		settings.get("starting_age_id")
 	)
-	if not initial_age:
-		warnings.append("Unknown starting age. Age statistics unavailable.")
-	return ReplayData(
-		match_uuid=match_uuid,
-		file_name=path.name,
-		played_at=datetime.fromtimestamp(settings["timestamp"], UTC).isoformat(),
-		duration_ms=duration,
-		target_player=target,
-		all_players=players,
-		events=events,
-		initial_age=initial_age,
-		game_build=header.get("build"),
-		game_map_id=map_id,
-		map_name=meta.get("name", f"Map #{map_id}" if map_id is not None else "Unknown"),
-		map_openness=meta.get("openness", "unknown"),
-		map_water_type=meta.get("water_type", "unknown"),
-		match_type=match_type,
-		is_rated=bool(settings.get("ranked")),
-		warnings=warnings,
-	)
+	return [
+		ReplayData(
+			match_uuid=match_uuid,
+			file_name=path.name,
+			played_at=datetime.fromtimestamp(settings["timestamp"], UTC).isoformat(),
+			duration_ms=duration,
+			target_player=target,
+			all_players=players,
+			events=streams[target.replay_slot],
+			initial_age=initial_age,
+			game_build=header.get("build"),
+			standard_rules=settings.get("game_type", 0) == 0
+			and not any(
+				settings.get(key)
+				for key in ("all_techs", "modded_dataset", "cheats", "turbo_enabled", "handicap")
+			),
+			game_map_id=map_id,
+			map_name=meta.get("name", f"Map #{map_id}" if map_id is not None else "Unknown"),
+			map_openness=meta.get("openness", "unknown"),
+			map_water_type=meta.get("water_type", "unknown"),
+			match_type=match_type,
+			is_rated=bool(settings.get("ranked")),
+		)
+		for target in players
+	]
+
+
+def load_replay_for_player(rec_path: str | Path, player_name: str) -> ReplayData:
+	perspectives = load_replay(rec_path)
+	target = select_player(perspectives[0].all_players, player_name)
+	return next(r for r in perspectives if r.target_player == target)

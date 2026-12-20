@@ -5,11 +5,11 @@ import struct
 def decode_build(data_list: list[int]) -> dict:
 	"""Read the build header and the trailing array of selected object IDs."""
 	raw = bytes(data_list)
-	if len(raw) < 16:
+	if len(raw) < 28:
 		raise ValueError("Truncated Build header")
 	selected, x, y, building_id = struct.unpack_from("<IffI", raw)
 	offset = len(raw) - selected * 4
-	if offset < 16 or not math.isfinite(x) or not math.isfinite(y):
+	if offset < 28 or not math.isfinite(x) or not math.isfinite(y):
 		raise ValueError("Invalid Build selection or location")
 	return {
 		"selected": selected,

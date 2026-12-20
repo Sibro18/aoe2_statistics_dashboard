@@ -11,12 +11,12 @@ from parser.analyzers import analyze, analyze_apm, farm_timings, repeated
 from parser.database import MatchDatabase
 from parser.loader import (
 	UnsupportedReplay,
+	_duel_ratings,
 	extract_events,
 	load_replay_for_player,
 	select_player,
 )
 from parser.models import (
-	Activity,
 	Analysis,
 	Apm,
 	Epoch,
@@ -27,12 +27,14 @@ from parser.models import (
 	Research,
 )
 from parser.research import age_intervals, research_attempts
-from parser.units import walking_time
 
 SAMPLE = Path(__file__).resolve().parents[1] / "replays" / "4.aoe2record"
 
 
 def event(ms, command, seq=0, **payload):
+	if command == "Build" and payload.get("building_id") == 50:
+		payload.setdefault("x", float(seq * 4))
+		payload.setdefault("y", 0.0)
 	return GameEvent(time_ms=ms, cmd_type=command, payload=payload, seq=seq)
 
 
@@ -53,28 +55,28 @@ class ReplayTests(unittest.TestCase):
 		a = analyze_apm(self.replay)
 		self.assertEqual(
 			a,
-			Apm(26, 93, 60, 26, 91, 57, 0.95),
+			Apm(26, 93, 60, 26, 91, 57),
 		)
 		farms = farm_timings(self.replay)
 		self.assertEqual(len(farms), 15)
 		self.assertEqual(
-			[farms[i].issued_at_ms for i in (0, 2, 3, 14)], [665535, 666757, 699257, 908466]
+			[farms[i].issued_at_ms for i in (0, 2, 3, 14)], [665535, 666757, 700271, 922077]
 		)
 
 	def test_research(self):
-		rows = research_attempts(self.replay, [])
-		self.assertEqual(len(rows), 22)
+		rows = research_attempts(self.replay)
+		self.assertEqual(len(rows), 26)
 		by_id = {r.tech_id: r for r in rows}
 		self.assertEqual((by_id[101].clicked_at_ms, by_id[101].finished_at_ms), (430716, 560508))
 		self.assertEqual((by_id[102].clicked_at_ms, by_id[102].finished_at_ms), (1040910, 1200693))
 		self.assertEqual((by_id[22].clicked_at_ms, by_id[22].finished_at_ms), (399243, 424243))
-		self.assertEqual([r.outcome for r in rows if r.tech_id == 101], ["observed"])
+		self.assertEqual([r.timing_source for r in rows if r.tech_id == 101], ["observed"])
 		self.assertEqual(
 			[r.tech_name for r in rows if r.tech_id in (197, 215, 429, 96)],
 			["Pikeman", "Squires", "Halberdier", "Capped Ram"],
 		)
 		self.assertEqual(
-			[x.start_ms for x in age_intervals(self.replay, rows, [])],
+			[x.start_ms for x in age_intervals(self.replay, rows)],
 			[0, 560508, 1200693, 2289955],
 		)
 
@@ -93,6 +95,22 @@ class ReplayTests(unittest.TestCase):
 
 
 class InputTests(unittest.TestCase):
+	def test_duel_rating_evidence(self):
+		board = {
+			"players": [
+				{"player_number": 0, "elo": 1500},
+				{"player_number": 0, "elo": 1600},
+				{"player_number": 1, "elo": 1550},
+				{"player_number": 2, "elo": None},
+				{"elo": 1400},
+			]
+		}
+		boards = [board]
+		postgame = {"blocks": [{"Leaderboards": {"leaderboards": boards}}]}
+		self.assertEqual(_duel_ratings(postgame), {2: 1550})
+		boards.append(board)
+		self.assertEqual(_duel_ratings(postgame), {})
+
 	def test_identity(self):
 		players = [PlayerInfo(" A", 1, 1, "Britons"), PlayerInfo("a", 2, 1, "Britons")]
 		for name in ("a", "missing"):
@@ -110,11 +128,11 @@ class InputTests(unittest.TestCase):
 			{"Sync": {"time_increment": 100}},
 			{"PostGame": {}},
 		]
-		events, duration, _ = extract_events(ops, 1, [])
+		events, duration, _ = extract_events(ops, 1)
 		self.assertEqual(duration, 110)
 		self.assertEqual([(e.seq, e.cmd_type) for e in events], [(1, "Move"), (2, "Interact")])
 		with self.assertRaises(UnsupportedReplay):
-			extract_events(ops[:-1], 1, [])
+			extract_events(ops[:-1], 1)
 
 	def test_unavailable(self):
 		result = Analysis(
@@ -123,9 +141,9 @@ class InputTests(unittest.TestCase):
 			epochs=[Epoch("dark", 0, 1000, "initial")],
 		)
 		self.assertEqual(result.farm_timings, [])
-		self.assertIsNone(result.movement.estimated_walk_sec)
+		self.assertFalse(hasattr(result, "movement"))
 		self.assertIsNone(result.researches[0].finished_at_ms)
-		self.assertIsNone(result.epochs[0].is_intensive)
+		self.assertFalse(hasattr(result, "activity"))
 
 
 class SchemaTests(DatabaseCase):
@@ -133,12 +151,12 @@ class SchemaTests(DatabaseCase):
 		with MatchDatabase(self.path).connect() as conn:
 
 			def columns(table):
-				return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+				return {r["name"] for r in conn.execute(f"PRAGMA table_xinfo({table})")}
 
 			self.assertEqual(
 				columns("apm"),
 				{
-					"match_id",
+					"match_player_id",
 					"apm_min",
 					"apm_max",
 					"apm_median",
@@ -151,28 +169,62 @@ class SchemaTests(DatabaseCase):
 			)
 			self.assertEqual(
 				columns("epoch_top_units"),
-				{"match_id", "rank", "unit_id", "unit_name", "epoch_name"},
+				{"match_player_id", "rank", "unit_id", "unit_name", "epoch_name"},
 			)
 			self.assertFalse(columns("epoch_unit_counts"))
 			self.assertFalse({"cancelled_at_ms", "repeat_of_seq"} & columns("researches"))
-			self.assertNotIn("production_status", columns("match_epochs"))
+			self.assertFalse(columns("match_epochs"))
+			self.assertFalse(columns("analysis_warnings"))
+			self.assertFalse({"current_name", "player_name"} & columns("match_players"))
+			self.assertTrue({"current_name", "last_seen_at"} <= columns("players"))
+			self.assertFalse(columns("villager_movement"))
+			self.assertFalse(
+				{"player_id", "civ_id", "winner", "elo_start", "player_number"} & columns("matches")
+			)
+			self.assertTrue(
+				{
+					"match_id",
+					"player_id",
+					"civ_id",
+					"winner",
+					"elo_start",
+					"team_id",
+					"player_number",
+				}
+				<= columns("match_players")
+			)
+			self.assertEqual(
+				columns("researches"),
+				{
+					"id",
+					"match_player_id",
+					"tech_id",
+					"tech_name",
+					"category",
+					"clicked_at_ms",
+					"started_at_ms",
+					"finished_at_ms",
+					"created_at",
+				},
+			)
 
 	def test_constraints(self):
 		MatchDatabase(self.path)
 		with MatchDatabase(self.path).connect() as conn:
-			conn.execute("INSERT INTO players(current_name) VALUES ('A')")
+			conn.execute("INSERT INTO players(current_name,last_seen_at) VALUES ('A','2026-01-01')")
 			conn.execute("INSERT INTO civs(civ_name) VALUES ('B')")
-			conn.execute("""INSERT INTO matches(match_uuid,file_name,played_at,duration_sec,
-				duration_ms,player_id,civ_id,analysis_version,player_number)
-				VALUES ('x','f','t',3,3000,1,1,'v',1)""")
-			sql = "INSERT INTO farm_timings(match_id,farm_no,event_seq,issued_at_ms) VALUES(?,?,?,500)"
+			conn.execute("""INSERT INTO matches(match_uuid,file_name,played_at,duration_ms,match_type,is_rated)
+				VALUES ('x','f','t',3000,'1v1',1)""")
+			conn.execute("""INSERT INTO match_players(match_id,player_id,civ_id,analysis_version,player_number)
+				VALUES(1,1,1,'v',1)""")
+			sql = "INSERT INTO farm_timings(match_player_id,farm_no,event_seq,issued_at_ms) VALUES(?,?,?,500)"
 			conn.execute(sql, (1, 1, 1))
 			for row in [(1, 0, 2), (1, 16, 2), (1, 1, 2), (2, 2, 2)]:
 				with self.assertRaises(sqlite3.IntegrityError):
 					conn.execute(sql, row)
 			with self.assertRaises(sqlite3.IntegrityError):
-				conn.execute("""INSERT INTO epoch_top_units(match_id,epoch_name,rank,unit_id,unit_name)
-					VALUES(1,'castle',1,4,'Archer')""")
+				conn.execute("""INSERT INTO epoch_top_units(match_player_id,epoch_name,rank,unit_id,unit_name)
+					VALUES(2,'castle',1,4,'Archer')""")
 
 	def test_incompatible(self):
 		with sqlite3.connect(self.path) as conn:
@@ -215,6 +267,13 @@ class MetricTests(unittest.TestCase):
 		rows = farm_timings(replay(*(event(i, "Build", i, building_id=50) for i in range(9))))
 		self.assertEqual([x.farm_no for x in rows], list(range(1, 10)))
 
+	def test_three_or_more_same_point_clicks_are_excluded(self):
+		r = replay(
+			*(event(1000, "Build", i, building_id=50, x=42.5, y=18.5) for i in range(1, 4)),
+			event(1200, "Build", 4, building_id=50, x=42.5, y=18.5),
+		)
+		self.assertEqual(farm_timings(r), [])
+
 
 def age(ms, name, seq):
 	return GameEvent(ms, "SystemAge", {"age": name}, seq, "system")
@@ -228,15 +287,11 @@ class ResearchTests(unittest.TestCase):
 			age(1650631, "castle", 3),
 			duration=1900000,
 		)
-		warnings = []
-		rows = research_attempts(r, warnings)
-		self.assertEqual(
-			[x.start_ms for x in age_intervals(r, rows, warnings)], [0, 555555, 1650631]
-		)
-		self.assertEqual(len(warnings), 1)
+		rows = research_attempts(r)
+		self.assertEqual([x.start_ms for x in age_intervals(r, rows)], [0, 555555, 1650631])
 		self.assertIsNone(rows[0].clicked_at_ms)
 		r = replay(event(1000, "Research", 1, technology_type=101, building_id=5))
-		self.assertEqual(age_intervals(r, research_attempts(r, []), []), [])
+		self.assertEqual(age_intervals(r, research_attempts(r)), [])
 
 	def test_final_click_across_buildings(self):
 		r = replay(
@@ -244,13 +299,25 @@ class ResearchTests(unittest.TestCase):
 			event(1999, "Research", 2, technology_type=202, building_id=6),
 			duration=26999,
 		)
-		(row,) = research_attempts(r, [])
+		(row,) = research_attempts(r)
 		self.assertEqual(
-			(row.event_seq, row.building_id, row.clicked_at_ms, row.finished_at_ms, row.outcome),
+			(
+				row.event_seq,
+				row.building_id,
+				row.clicked_at_ms,
+				row.finished_at_ms,
+				row.timing_source,
+			),
 			(2, 6, 1999, 26999, "estimated"),
 		)
 		r.duration_ms -= 1
-		self.assertIsNone(research_attempts(r, [])[0].finished_at_ms)
+		self.assertIsNone(research_attempts(r)[0].finished_at_ms)
+
+	def test_unsubstantiated_age_jump(self):
+		r = replay(age(104, "imperial", 1))
+		result = analyze(r)
+		self.assertFalse(result.researches)
+		self.assertEqual([ep.epoch_name for ep in result.epochs], ["dark"])
 
 	def test_cancellation(self):
 		r = replay(
@@ -260,13 +327,97 @@ class ResearchTests(unittest.TestCase):
 			event(40, "Order", 4, order_type="Unqueue", object_ids=[5]),
 			event(50, "Research", 5, technology_type=999999, building_id=6),
 		)
-		rows = research_attempts(r, [])
-		self.assertEqual([x.outcome for x in rows], ["cancelled", "unresolved", "unresolved"])
+		rows = research_attempts(r)
+		self.assertEqual([x.status for x in rows], ["cancelled", "unknown", "unknown"])
 		self.assertEqual(rows[-1].tech_name, "Tech #999999")
 		self.assertTrue(all(x.finished_at_ms is None for x in rows))
 
 
 class PersistenceTests(DatabaseCase):
+	def test_efficiency_is_generated(self):
+		db = MatchDatabase(self.path)
+		r = replay()
+		db.save_parsed_match(r, analyze(r))
+		with db.connect() as conn:
+
+			def efficiency():
+				return conn.execute("SELECT apm_efficiency FROM apm").fetchone()[0]
+
+			self.assertIsNone(efficiency())
+			conn.execute("""UPDATE apm SET apm_max=10, apm_median=5,
+				eapm_max=8, eapm_median=4""")
+			self.assertEqual(efficiency(), 0.8)
+			conn.execute("UPDATE apm SET eapm_median=0")
+			self.assertEqual(efficiency(), 0.0)
+			conn.execute("UPDATE apm SET apm_median=NULL, eapm_median=NULL")
+			self.assertIsNone(efficiency())
+			with self.assertRaises(sqlite3.OperationalError):
+				conn.execute("UPDATE apm SET apm_efficiency=1")
+
+	def test_latest_profile_name_across_imports(self):
+		db = MatchDatabase(self.path)
+
+		def save(uuid, day, name, reanalyze=False):
+			r = replay()
+			r.match_uuid = uuid
+			r.played_at = f"2026-01-{day:02d}T12:00:00+00:00"
+			r.target_player.name = name
+			return db.save_parsed_match(r, analyze(r), reanalyze=reanalyze)
+
+		middle = save("middle", 2, "B")
+		old = save("old", 1, "A")
+		self.assertEqual(db.participant_names(old), {1: "B"})
+		save("new", 3, "C")
+		save("tied", 3, "Other")
+		save("old", 1, "A", reanalyze=True)
+		self.assertEqual(db.participant_names(middle), {1: "C"})
+		with db.connect() as conn:
+			self.assertEqual(
+				[tuple(r) for r in conn.execute("SELECT current_name,last_seen_at FROM players")],
+				[("C", "2026-01-03T12:00:00+00:00")],
+			)
+
+	def test_research_completion_scope(self):
+		db = MatchDatabase(self.path)
+		r = replay(
+			event(100, "Research", 1, technology_type=22, building_id=5),
+			event(200, "Order", 2, order_type="Unqueue", object_ids=[5], technology_type=22),
+			event(300, "Research", 3, technology_type=22, building_id=5),
+			age(60000, "feudal", 4),
+		)
+		db.save_parsed_match(r, analyze(r))
+		r.target_player = PlayerInfo("B", 2, 1, "Britons", 456)
+		db.save_parsed_match(r, analyze(r))
+		with db.connect() as conn:
+			self.assertEqual(conn.execute("SELECT COUNT(*) FROM researches").fetchone()[0], 6)
+			for tech in (22, 101):
+				with self.assertRaises(sqlite3.IntegrityError):
+					conn.execute(
+						"""INSERT INTO researches(match_player_id, tech_id, tech_name,
+						category, finished_at_ms)
+						SELECT match_player_id, tech_id, tech_name, category,
+						finished_at_ms FROM researches
+						WHERE tech_id=? AND finished_at_ms IS NOT NULL LIMIT 1""",
+						(tech,),
+					)
+			with self.assertRaises(sqlite3.IntegrityError):
+				conn.execute(
+					"""UPDATE researches SET finished_at_ms=clicked_at_ms+1 WHERE finished_at_ms IS NULL AND tech_id=22"""
+				)
+
+	def test_separate_spies_treason_attempts(self):
+		db = MatchDatabase(self.path)
+		r = replay(
+			event(100, "Research", 1, technology_type=408),
+			event(200, "Research", 2, technology_type=408),
+			event(5000, "Research", 3, technology_type=408),
+		)
+		db.save_parsed_match(r, analyze(r))
+		with db.connect() as conn:
+			rows = conn.execute("""SELECT clicked_at_ms FROM researches
+				WHERE tech_id=408 AND finished_at_ms IS NOT NULL ORDER BY clicked_at_ms""")
+			self.assertEqual([r[0] for r in rows], [200, 5000])
+
 	def test_atomic_writes(self):
 		db = MatchDatabase(self.path)
 		r = replay(event(1000, "Build", 1, building_id=50))
@@ -293,16 +444,35 @@ class PersistenceTests(DatabaseCase):
 
 
 class UnitTests(unittest.TestCase):
-	def test_walking(self):
-		start = event(0, "Build", unit_ids=[1], building_id=50, x=0, y=0)
-		move = event(5000, "Move", unit_ids=[1, 2], x=0, y=4)
-		stop = event(7000, "Stop", unit_ids=[1])
-		self.assertIsNone(walking_time(replay(move)).estimated_walk_sec)
-		self.assertIsNone(walking_time(replay(start)).estimated_walk_sec)
-		self.assertEqual(walking_time(replay(start, move)).estimated_walk_sec, 5)
-		self.assertEqual(walking_time(replay(start, move, stop)).estimated_walk_sec, 2)
-		self.assertEqual(walking_time(replay(start, move, duration=5500)).estimated_walk_sec, 0.5)
-		self.assertEqual(walking_time(replay(start, move, stop)).tracked_villagers, 1)
+	def test_ambiguous_unqueue_and_deletion_do_not_invent_unit_cancellations(self):
+		r = replay(
+			event(100, "DeQueue", 1, unit_id=4, amount=5, building_ids=[10]),
+			event(200, "Research", 2, technology_type=100, building_id=10),
+			event(300, "Order", 3, order_type="Unqueue", object_ids=[10]),
+			event(400, "Delete", 4, unit_ids=[10]),
+		)
+		self.assertEqual(
+			[(x.epoch_name, x.unit_name) for x in analyze(r).units], [("dark", "Archer")]
+		)
+
+	def test_rapid_queue_orders_can_both_be_intentional(self):
+		r = replay(
+			event(100, "DeQueue", 1, unit_id=4, amount=1, building_ids=[10]),
+			event(200, "DeQueue", 2, unit_id=4, amount=1, building_ids=[10]),
+			event(300, "DeQueue", 3, unit_id=38, amount=1, building_ids=[10]),
+		)
+		self.assertEqual([x.unit_name for x in analyze(r).units], ["Archer", "Knight"])
+
+	def test_duplicate_ids_for_same_unit_are_combined(self):
+		r = replay(
+			age(1, "feudal", 1),
+			event(2, "DeQueue", 2, unit_id=1786, amount=1),
+			event(3, "DeQueue", 3, unit_id=93, amount=1),
+			event(4, "DeQueue", 4, unit_id=4, amount=1),
+		)
+		self.assertEqual(
+			[(x.unit_name, x.unit_id) for x in analyze(r).units], [("Spearman", 93), ("Archer", 4)]
+		)
 
 	def test_units_and_ties(self):
 		orders = [
@@ -312,8 +482,7 @@ class UnitTests(unittest.TestCase):
 			)
 		]
 		result = analyze(replay(age(1, "feudal", 0), *orders))
-		self.assertEqual([(x.rank, x.unit_id) for x in result.units], [(1, 74), (2, 4), (3, 38)])
-		self.assertTrue(result.warnings)
+		self.assertEqual([(x.rank, x.unit_id) for x in result.units], [(1, 38), (2, 4), (3, 93)])
 
 	def test_queue_time_and_batches(self):
 		r = replay(
@@ -327,42 +496,13 @@ class UnitTests(unittest.TestCase):
 		)
 		self.assertEqual(
 			[(x.epoch_name, x.unit_name) for x in analyze(r).units],
-			[("feudal", "Archer"), ("feudal", "Knight"), ("castle", "Skirmisher")],
+			[
+				("dark", "Spearman"),
+				("feudal", "Knight"),
+				("feudal", "Archer"),
+				("castle", "Skirmisher"),
+			],
 		)
-
-
-class ActivityTests(unittest.TestCase):
-	def test_thresholds(self):
-		counts = Activity(60, 40, 100)
-		self.assertTrue(counts.candidate_label("feudal"))
-		self.assertFalse(counts.candidate_label("castle"))
-		self.assertTrue(Activity(70, 30).candidate_label("castle"))
-		self.assertIsNone(counts.candidate_label("imperial"))
-		self.assertIsNone(Activity().candidate_label("castle"))
-		self.assertEqual(
-			counts.summary(120000),
-			{
-				"military_apm": 30,
-				"eco_apm": 20,
-				"military_share": 0.6,
-				"eco_share": 0.4,
-				"coverage": 0.5,
-			},
-		)
-
-	def test_actions(self):
-		r = replay(
-			event(0, "DeQueue", 1, unit_id=4, amount=5),
-			age(60000, "feudal", 2),
-			event(60000, "Build", 3, building_id=50, unit_ids=[1]),
-			event(65000, "Move", 4, unit_ids=[1, 2]),
-			event(70000, "Move", 5, unit_ids=[1]),
-		)
-		result = analyze(r)
-		self.assertEqual(result.activity, Activity(1, 2, 1))
-		self.assertEqual(result.epochs[1].eco_actions, 2)
-		self.assertEqual(sum(ep.other_actions for ep in result.epochs), 1)
-		self.assertIsNone(result.epochs[1].is_intensive)
 
 
 class IntegrationTests(DatabaseCase):
@@ -383,8 +523,8 @@ class IntegrationTests(DatabaseCase):
 			"[ERR] 0.",
 			"[SKIP] 2.",
 			"95.0%",
-			"#15 15:08",
-			"Hand Cannoneer, Battering Ram, Monk",
+			"#15 15:22",
+			"Hand Cannoneer, Spearman, Battering Ram",
 		):
 			self.assertIn(value, text)
 
@@ -394,61 +534,76 @@ class IntegrationTests(DatabaseCase):
 				self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
 				self.assertEqual(conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0], 1)
 				self.assertEqual(
-					conn.execute("SELECT COUNT(*) FROM farm_timings").fetchone()[0], 15
+					conn.execute("SELECT COUNT(*) FROM match_players").fetchone()[0], 2
 				)
-				self.assertEqual(conn.execute("SELECT COUNT(*) FROM researches").fetchone()[0], 22)
+				pid = conn.execute(
+					"SELECT mp.id FROM match_players mp JOIN players p ON p.id=mp.player_id WHERE p.current_name='Sibro'"
+				).fetchone()[0]
 				self.assertEqual(
-					conn.execute("SELECT SUM(end_ms-start_ms) FROM match_epochs").fetchone()[0],
-					2631447,
+					conn.execute(
+						"SELECT COUNT(*) FROM farm_timings WHERE match_player_id=?", (pid,)
+					).fetchone()[0],
+					15,
+				)
+				self.assertEqual(
+					conn.execute(
+						"SELECT COUNT(*) FROM researches WHERE match_player_id=?", (pid,)
+					).fetchone()[0],
+					26,
 				)
 				self.assertEqual(
 					[
 						tuple(r)
 						for r in conn.execute(
-							"SELECT epoch_name,rank,unit_name FROM epoch_top_units ORDER BY epoch_name,rank"
+							"SELECT epoch_name,rank,unit_name FROM epoch_top_units WHERE match_player_id=? ORDER BY epoch_name,rank",
+							(pid,),
 						)
 					],
 					[
 						("castle", 1, "Hand Cannoneer"),
-						("castle", 2, "Battering Ram"),
-						("castle", 3, "Monk"),
+						("castle", 2, "Spearman"),
+						("castle", 3, "Battering Ram"),
 						("feudal", 1, "Scout Cavalry"),
 						("feudal", 2, "Spearman"),
 						("imperial", 1, "Spearman"),
 						("imperial", 2, "Bombard Cannon"),
 					],
 				)
-				self.assertEqual(conn.execute("SELECT apm_efficiency FROM apm").fetchone()[0], 0.95)
 				self.assertEqual(
 					conn.execute(
-						"SELECT issued_at_ms FROM farm_timings WHERE farm_no=15"
+						"SELECT apm_efficiency FROM apm WHERE match_player_id=?", (pid,)
 					).fetchone()[0],
-					908466,
+					0.95,
 				)
-				identity = tuple(
+				self.assertEqual(
 					conn.execute(
-						"SELECT match_uuid,aoe_user_id FROM matches m JOIN players p ON p.id=m.player_id"
-					).fetchone()
+						"SELECT issued_at_ms FROM farm_timings WHERE farm_no=15 AND match_player_id=?",
+						(pid,),
+					).fetchone()[0],
+					922077,
 				)
-				return identity, {
-					table: [dict(row) for row in conn.execute(f"SELECT * FROM {table}")]
-					for table in (
-						"apm",
-						"farm_timings",
-						"match_epochs",
-						"epoch_top_units",
-						"researches",
-						"villager_movement",
-					)
-				}
+				snapshot = {}
+				for table in (
+					"matches",
+					"match_players",
+					"apm",
+					"farm_timings",
+					"epoch_top_units",
+					"researches",
+					"players",
+				):
+					snapshot[table] = [
+						tuple(
+							(k, value)
+							for k, value in dict(r).items()
+							if k not in ("created_at", "file_name")
+							and not (table == "researches" and k == "id")
+						)
+						for r in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")
+					]
+				return snapshot
 
-		left, right = snapshot(self.path), snapshot(second)
-		for _, tables in (left, right):
-			for rows in tables.values():
-				for row in rows:
-					row.pop("created_at", None)
-					row.pop("match_id")
-		self.assertEqual(left, right)
+		self.assertEqual(snapshot(self.path), snapshot(second))
 
 	def test_unsupported(self):
 		self.path.touch()
@@ -478,7 +633,7 @@ class EvidenceTests(unittest.TestCase):
 			event(20, "Order", 2, order_type="Unqueue", object_ids=[5]),
 			event(30, "Research", 3, technology_type=202, building_id=5),
 		)
-		rows = research_attempts(r, [])
+		rows = research_attempts(r)
 		self.assertEqual([(x.clicked_at_ms, x.finished_at_ms) for x in rows], [(30, 25030)])
 
 	def test_only_verified_times(self):
@@ -519,10 +674,9 @@ class EvidenceTests(unittest.TestCase):
 			{"Sync": {"time_increment": 10}},
 			{"PostGame": {}},
 		]
-		warnings = []
-		events, _, _ = extract_events(ops, 1, warnings)
+		events, _, _ = extract_events(ops, 1)
 		self.assertEqual([e.cmd_type for e in events], ["Build"])
-		self.assertEqual(len(warnings), 1)
+		self.assertIsNone(events[0].payload["building_id"])
 
 	def test_filter_preserves_different_targets(self):
 		first = event(0, "Interact", unit_ids=[1, 2], target_id=5, x=1, y=1)
@@ -533,34 +687,35 @@ class EvidenceTests(unittest.TestCase):
 
 
 class AccuracyTests(unittest.TestCase):
-	def test_same_building_overlap_is_flagged(self):
+	def test_truncated_build_does_not_create_farm(self):
+		import struct
+
+		from parser.binary_decoder import decode_build
+
+		for data in (
+			struct.pack("<IffI", 0, 1, 2, 50),
+			struct.pack("<IffI", 1, 1, 2, 50) + bytes(8) + struct.pack("<I", 42),
+		):
+			with self.assertRaises(ValueError):
+				decode_build(list(data))
+
+	def test_same_building_estimates(self):
 		r = replay(
 			event(1000, "Research", 1, technology_type=197, building_id=8),
 			event(1210, "Research", 2, technology_type=215, building_id=8),
 		)
 		a = analyze(r)
-		self.assertEqual([x.finished_at_ms for x in a.researches], [36000, 41210])
-		self.assertTrue(any("Squires" in msg for msg in a.warnings))
+		self.assertEqual([x.finished_at_ms for x in a.researches], [36000, 76000])
+		self.assertEqual([x.timing_source for x in a.researches], ["estimated", "estimated"])
 
-	def test_missing_build_breaks_ordinals(self):
+	def test_missing_build_keeps_later_farms_and_marks_incomplete(self):
 		r = replay(
 			event(0, "Build", 1, building_id=50),
 			event(1, "Build", 2),
 			event(2, "Build", 3, building_id=50),
 		)
-		self.assertEqual(farm_timings(r), [FarmTiming(1, 1, 0)])
-
-	def test_selection_evidence_and_unknowns(self):
-		r = replay(
-			event(0, "Move", unit_ids=[1]),
-			event(10, "Formation", unit_ids=[1, 3]),
-			event(11, "Build", unit_ids=[2, 3], building_id=50),
-			event(12, "Interact", unit_ids=[2]),
-			event(13, "Move", unit_ids=[1, 2]),
-			event(14, "Move", unit_ids=[]),
-			event(15, "Move", unit_ids=[3]),
-		)
-		self.assertEqual(analyze(r).activity, Activity(1, 2, 4))
+		self.assertEqual(farm_timings(r), [FarmTiming(1, 1, 0), FarmTiming(2, 3, 2)])
+		self.assertTrue(analyze(r).farm_incomplete)
 
 	def test_tactical_payloads(self):
 		import struct
@@ -589,7 +744,7 @@ class AccuracyTests(unittest.TestCase):
 			duration=60000,
 		)
 		a = analyze(r)
-		self.assertEqual(a.apm, Apm(4, 4, 4, 4, 4, 4, 1.0))
+		self.assertEqual(a.apm, Apm(4, 4, 4, 4, 4, 4))
 		self.assertEqual([x.farm_no for x in a.farm_timings], [1, 2])
 		self.assertEqual([x.finished_at_ms for x in a.researches], [25460])
 
@@ -599,3 +754,170 @@ class AccuracyTests(unittest.TestCase):
 		self.assertEqual([x.epoch_name for x in a.epochs], ["dark"])
 		self.assertEqual(a.researches[0].finished_at_ms, 60000)
 		self.assertEqual(a.apm.apm_max, 0)
+
+
+class ParticipantTests(DatabaseCase):
+	def setUp(self):
+		super().setUp()
+		self.db = MatchDatabase(self.path)
+		self.first = replay(event(1000, "Build", 1, building_id=50))
+		self.second = replay(event(2000, "Build", 2, building_id=50))
+		self.second.target_player = PlayerInfo("B", 2, 2, "Franks", 456, team_id=3)
+
+	def test_participant_isolation_and_cascade(self):
+		mid = self.db.save_parsed_match(self.first, analyze(self.first))
+		self.assertEqual(self.db.save_parsed_match(self.second, analyze(self.second)), mid)
+		self.assertIsNone(self.db.save_parsed_match(self.first, analyze(self.first)))
+		self.first.events = []
+		self.db.save_parsed_match(self.first, analyze(self.first), reanalyze=True)
+		with self.db.connect() as conn:
+			self.assertEqual(conn.execute("SELECT COUNT(*) FROM match_players").fetchone()[0], 2)
+			self.assertEqual(
+				[
+					tuple(r)
+					for r in conn.execute("""SELECT p.current_name,f.issued_at_ms
+				FROM farm_timings f JOIN match_players mp ON mp.id=f.match_player_id JOIN players p ON p.id=mp.player_id""")
+				],
+				[("B", 2000)],
+			)
+			conn.execute("DELETE FROM matches WHERE id=?", (mid,))
+			for table in ("match_players", "apm", "farm_timings"):
+				self.assertEqual(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+			self.assertEqual(conn.execute("SELECT COUNT(*) FROM players").fetchone()[0], 2)
+
+	def test_failed_opponent_rolls_back_whole_match(self):
+		bad = analyze(self.second)
+		bad.farm_timings.append(FarmTiming(1, 3, 2000))
+		with self.assertRaises(sqlite3.IntegrityError):
+			self.db.save_participants([(self.first, analyze(self.first)), (self.second, bad)])
+		with self.db.connect() as conn:
+			for table in ("matches", "players", "match_players", "apm", "farm_timings"):
+				self.assertEqual(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+
+	def test_inconsistent_game_and_slot(self):
+		self.second.duration_ms += 1
+		with self.assertRaises(ValueError):
+			self.db.save_participants(
+				[(self.first, analyze(self.first)), (self.second, analyze(self.second))]
+			)
+		self.db.save_parsed_match(self.first, analyze(self.first))
+		self.second.duration_ms = self.first.duration_ms
+		self.second.target_player.replay_slot = self.first.target_player.replay_slot
+		with self.assertRaises(ValueError):
+			self.db.save_parsed_match(self.second, analyze(self.second), reanalyze=True)
+		with self.db.connect() as conn:
+			self.assertEqual(conn.execute("SELECT COUNT(*) FROM match_players").fetchone()[0], 1)
+			self.assertEqual(
+				conn.execute("SELECT issued_at_ms FROM farm_timings").fetchone()[0], 1000
+			)
+
+	def test_changed_civilization_requires_reanalysis(self):
+		self.db.save_parsed_match(self.first, analyze(self.first))
+		self.first.target_player.civilization = 2
+		self.first.target_player.civ_name = "Japanese"
+		with self.assertRaisesRegex(ValueError, "Inconsistent civilization"):
+			self.db.save_parsed_match(self.first, analyze(self.first))
+		with self.db.connect() as conn:
+			self.assertEqual(
+				conn.execute(
+					"SELECT c.civ_id FROM match_players mp JOIN civs c ON c.id=mp.civ_id"
+				).fetchone()[0],
+				1,
+			)
+			self.assertEqual(conn.execute("SELECT COUNT(*) FROM apm").fetchone()[0], 1)
+
+		self.db.save_parsed_match(self.first, analyze(self.first), reanalyze=True)
+		with self.db.connect() as conn:
+			self.assertEqual(
+				conn.execute(
+					"SELECT c.civ_id FROM match_players mp JOIN civs c ON c.id=mp.civ_id"
+				).fetchone()[0],
+				2,
+			)
+			self.assertEqual(conn.execute("SELECT COUNT(*) FROM apm").fetchone()[0], 1)
+
+	def test_reanalysis_rolls_back_civilization_on_later_participant_failure(self):
+		self.db.save_participants(
+			[(self.first, analyze(self.first)), (self.second, analyze(self.second))]
+		)
+		self.first.target_player.civilization = 2
+		self.first.target_player.civ_name = "Franks"
+		bad = analyze(self.second)
+		bad.farm_timings.append(FarmTiming(1, 3, 3000))
+		with self.assertRaises(sqlite3.IntegrityError):
+			self.db.save_participants(
+				[(self.first, analyze(self.first)), (self.second, bad)], reanalyze=True
+			)
+		with self.db.connect() as conn:
+			self.assertEqual(
+				conn.execute(
+					"SELECT c.civ_id FROM match_players mp JOIN civs c ON c.id=mp.civ_id WHERE mp.player_number=1"
+				).fetchone()[0],
+				1,
+			)
+			self.assertEqual(conn.execute("SELECT COUNT(*) FROM farm_timings").fetchone()[0], 2)
+
+	def test_research_contract(self):
+		self.first.events = [
+			event(1000, "Research", 1, technology_type=202, building_id=52),
+			event(2000, "Research", 2, technology_type=101, building_id=12),
+			age(60000, "feudal", 3),
+			event(119000, "Research", 4, technology_type=67, building_id=99),
+		]
+		self.db.save_parsed_match(self.first, analyze(self.first))
+		with self.db.connect() as conn:
+			rows = conn.execute("""SELECT clicked_at_ms,started_at_ms,finished_at_ms
+				FROM researches ORDER BY clicked_at_ms""")
+			self.assertEqual(
+				[tuple(r) for r in rows],
+				[(1000, 1000, 26000), (2000, None, 60000), (119000, 119000, None)],
+			)
+			with self.assertRaises(sqlite3.IntegrityError):
+				conn.execute("UPDATE researches SET started_at_ms=0 WHERE tech_id=202")
+
+	def test_team_game_single_decode(self):
+		players = [
+			{
+				"player_type": 2,
+				"civ_id": 1,
+				"player_number": i,
+				"profile_id": i,
+				"name": f"Player {i}",
+				"color_id": i - 1,
+				"resolved_team_id": 2 if i <= 2 else 3,
+			}
+			for i in range(1, 5)
+		]
+		header = {
+			"replay": {"world_time": 0},
+			"game_settings": {"players": players, "starting_age_id": 2, "timestamp": 0},
+		}
+		ops = [
+			{"Action": {"world_time": 10, "action_data": {"Move": {"player_id": i}}}}
+			for i in (1, 1, 2, 3)
+		]
+		ops.extend([{"Sync": {"time_increment": 60000}}, {"PostGame": {}}])
+		chapter = {"zheader": header, "operations": ops}
+		rec = self.path.parent / "team.aoe2record"
+		rec.write_bytes(b"fixture")
+		with (
+			patch(
+				"parser.loader.aoe2rec_py.parse_rec", return_value={"chapters": [chapter]}
+			) as decode,
+			redirect_stdout(io.StringIO()),
+		):
+			self.assertEqual(import_path(rec, None, self.path), 0)
+			decode.assert_called_once()
+		with self.db.connect() as conn:
+			rows = conn.execute("""SELECT m.match_type,mp.team_id,mp.winner,a.apm_median
+				FROM matches m JOIN match_players mp ON m.id=mp.match_id JOIN apm a ON mp.id=a.match_player_id
+				ORDER BY mp.player_number""")
+			self.assertEqual(
+				[tuple(r) for r in rows],
+				[
+					("team", 2, None, 2),
+					("team", 2, None, 1),
+					("team", 3, None, 1),
+					("team", 3, None, 0),
+				],
+			)

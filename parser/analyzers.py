@@ -1,18 +1,18 @@
 """Metrics over the time-ordered, player-specific replay stream."""
 
 import math
+from dataclasses import replace
 from statistics import median
 
-from .activity import activity
 from .constants import (
-	BUILDING_FARM,
 	SPAM_COMMAND_TYPES,
 	SPAM_DIST_THRESHOLD_TILES,
 	SPAM_TIME_THRESHOLD_MS,
 )
-from .models import Analysis, Apm, FarmTiming, GameEvent, ReplayData
+from .farms import FarmAnalyzer, farm_timings  # noqa: F401
+from .models import Analysis, Apm, GameEvent, ReplayData
 from .research import age_intervals, research_attempts
-from .units import queue_rankings, walking_time
+from .units import queue_rankings
 
 
 def repeated(previous: GameEvent | None, current: GameEvent) -> bool:
@@ -36,45 +36,46 @@ def repeated(previous: GameEvent | None, current: GameEvent) -> bool:
 	return math.hypot(a["x"] - b["x"], a["y"] - b["y"]) < SPAM_DIST_THRESHOLD_TILES
 
 
-def analyze_apm(replay: ReplayData) -> Apm:
+def analyze_apm(
+	replay: ReplayData,
+	farm_analyzer: FarmAnalyzer | None = None,
+	deferred: list[GameEvent] | None = None,
+) -> Apm:
 	n = replay.duration_ms // 60000
-	if not n:
-		return Apm()
 	raw, effective = [0] * n, [0] * n
 	previous = None
 	for event in replay.events:
+		if farm_analyzer is not None:
+			farm_analyzer.process_event(event)
+		if deferred is not None and event.cmd_type in (
+			"Research",
+			"Order",
+			"SystemAge",
+			"DeQueue",
+			"Delete",
+		):
+			deferred.append(event)
 		if event.source != "action" or not 0 <= event.minute < n:
 			continue
 		raw[event.minute] += 1
 		if not repeated(previous, event):
 			effective[event.minute] += 1
 		previous = event
+	if not n:
+		return Apm()
 	a, e = median(raw), median(effective)
-	return Apm(min(raw), max(raw), a, min(effective), max(effective), e, e / a if a else None)
-
-
-def farm_timings(replay: ReplayData) -> list[FarmTiming]:
-	rows = []
-	for event in replay.events:
-		if event.cmd_type != "Build" or event.source != "action":
-			continue
-		if event.payload.get("building_id") is None:
-			# The loader warns about this error. Later ordinals are ambiguous.
-			break
-		if event.payload["building_id"] == BUILDING_FARM:
-			rows.append(FarmTiming(len(rows) + 1, event.seq, event.time_ms))
-			if len(rows) == 15:
-				break
-	return rows
+	return Apm(min(raw), max(raw), a, min(effective), max(effective), e)
 
 
 def analyze(replay: ReplayData) -> Analysis:
-	result = Analysis(
-		apm=analyze_apm(replay), farm_timings=farm_timings(replay), warnings=list(replay.warnings)
-	)
-	result.researches = research_attempts(replay, result.warnings)
-	result.epochs = age_intervals(replay, result.researches, result.warnings)
-	result.movement = walking_time(replay)
-	result.units = queue_rankings(replay, result.epochs, result.warnings)
-	result.activity = activity(replay, result.epochs)
+	farms = FarmAnalyzer(replay.target_player.replay_slot)
+	deferred: list[GameEvent] = []
+	apm = analyze_apm(replay, farms, deferred)
+	result = Analysis(apm=apm, farm_timings=farms.get_result(), farm_incomplete=farms.incomplete)
+	# Age notices can occur out of order and queue rankings need the final age
+	# boundaries. Revisit only relevant events after the single full-stream pass.
+	analysis_replay = replace(replay, events=deferred)
+	result.researches = research_attempts(analysis_replay)
+	result.epochs = age_intervals(replay, result.researches)
+	result.units = queue_rankings(analysis_replay, result.epochs)
 	return result

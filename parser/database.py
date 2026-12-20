@@ -7,7 +7,7 @@ from .models import Analysis, ReplayData
 
 DEFAULT_DB = Path(__file__).resolve().parents[1] / "data" / "replays.db"
 SCHEMA_SQL = Path(__file__).with_name("schema.sql").read_text()
-ANALYSIS_VERSION = "1.3"
+ANALYSIS_VERSION = "1.11"
 
 
 class MatchDatabase:
@@ -17,7 +17,7 @@ class MatchDatabase:
 		with self.connect() as conn:
 			if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
 				conn.executescript(SCHEMA_SQL)
-			elif conn.execute("PRAGMA user_version").fetchone()[0] != 3:
+			elif conn.execute("PRAGMA user_version").fetchone()[0] != 7:
 				raise ValueError(
 					f"Incompatible database {db_path}. Choose a new --db or rebuild explicitly."
 				)
@@ -36,78 +36,171 @@ class MatchDatabase:
 	def save_parsed_match(
 		self, replay: ReplayData, analysis: Analysis, *, reanalyze=False
 	) -> int | None:
-		"""Return the match ID, or None for a skipped duplicate."""
-		p = replay.target_player
+		"""Save one perspective without replacing any other participant."""
+		return self.save_participants([(replay, analysis)], reanalyze=reanalyze)
+
+	def save_participants(
+		self, results: list[tuple[ReplayData, Analysis]], *, reanalyze=False
+	) -> int | None:
+		"""Commit one game atomically. Return None if every participant was already present."""
+		if not results:
+			raise ValueError("No participants to save")
+		first = results[0][0]
+		slots = {r.target_player.replay_slot for r, _ in results}
+		if len(slots) != len(results) or any(
+			r.match_uuid != first.match_uuid or r.duration_ms != first.duration_ms
+			for r, _ in results
+		):
+			raise ValueError("Expected distinct participant slots from one game")
 		with self.connect() as conn:
 			conn.execute("BEGIN IMMEDIATE")
-			previous = conn.execute(
-				"""
-				SELECT m.id, m.player_id, p.aoe_user_id FROM matches m
-				JOIN players p ON p.id=m.player_id
-				WHERE m.match_uuid=? AND (p.aoe_user_id=? OR m.player_number=?)
-			""",
-				(replay.match_uuid, p.aoe_user_id, p.replay_slot),
+			match = conn.execute(
+				"SELECT id,duration_ms,played_at FROM matches WHERE match_uuid=?",
+				(first.match_uuid,),
 			).fetchone()
-			if previous:
-				if previous["aoe_user_id"] != p.aoe_user_id:
-					raise ValueError("Inconsistent player identity for existing replay")
-				if not reanalyze:
-					return None
-				match_id = previous["id"]
-				for table in (
-					"apm",
-					"farm_timings",
-					"researches",
-					"match_epochs",
-					"villager_movement",
-					"analysis_warnings",
-				):
-					conn.execute(f"DELETE FROM {table} WHERE match_id=?", (match_id,))
-				conn.execute(
-					"UPDATE matches SET analysis_version=? WHERE id=?", (ANALYSIS_VERSION, match_id)
-				)
-			else:
-				match_id = self._insert_match(conn, replay)
-			for table, rows in (
-				("apm", [analysis.apm]),
-				("farm_timings", analysis.farm_timings),
-				("researches", analysis.researches),
-				("match_epochs", analysis.epochs),
-				("villager_movement", [analysis.movement]),
-				("epoch_top_units", analysis.units),
-			):
-				if rows:
-					# Only internal dataclass field names form the SQL identifiers.
-					data = [asdict(row) for row in rows]
-					names = ", ".join(data[0])
-					values = ", ".join(":" + key for key in data[0])
-					conn.executemany(
-						f"INSERT INTO {table}(match_id,{names}) VALUES(:match_id,{values})",
-						[dict(match_id=match_id, **row) for row in data],
+			if match and match["duration_ms"] != first.duration_ms:
+				raise ValueError("Existing game has a different duration")
+			mid = match["id"] if match else self._insert_match(conn, first)
+			played_at = match["played_at"] if match else first.played_at
+			changed = False
+			for replay, analysis in results:
+				p = replay.target_player
+				existing = conn.execute(
+					"""
+					SELECT mp.id, mp.player_number, p.aoe_user_id, c.civ_id
+					FROM match_players mp
+					JOIN players p ON p.id=mp.player_id
+					JOIN civs c ON c.id=mp.civ_id
+					WHERE mp.match_id=? AND (p.aoe_user_id=? OR mp.player_number=?)
+				""",
+					(mid, p.aoe_user_id, p.replay_slot),
+				).fetchone()
+				if existing:
+					if (
+						existing["aoe_user_id"] != p.aoe_user_id
+						or existing["player_number"] != p.replay_slot
+					):
+						raise ValueError("Inconsistent player identity for existing replay")
+					if not reanalyze:
+						if existing["civ_id"] != p.civilization:
+							raise ValueError(
+								"Inconsistent civilization for existing replay participant"
+							)
+						continue
+					pid = existing["id"]
+					for table in (
+						"apm",
+						"farm_timings",
+						"researches",
+						"epoch_top_units",
+					):
+						conn.execute(f"DELETE FROM {table} WHERE match_player_id=?", (pid,))
+					conn.execute(
+						"""UPDATE match_players SET analysis_version=?, elo_start=?, winner=?,
+						color_number=?,team_id=?,civ_id=? WHERE id=?""",
+						(
+							ANALYSIS_VERSION,
+							p.elo,
+							p.winner,
+							p.color_number,
+							p.team_id,
+							self._civ_id(conn, p),
+							pid,
+						),
 					)
-			conn.executemany(
-				"INSERT INTO analysis_warnings(match_id,message) VALUES(?,?)",
-				[(match_id, msg) for msg in dict.fromkeys(analysis.warnings)],
-			)
-			return match_id
+				else:
+					pid = self._insert_participant(conn, mid, p, played_at)
+				self._save_metrics(conn, pid, analysis)
+				changed = True
+			return mid if changed else None
 
 	@staticmethod
-	def _insert_match(conn, replay):
-		p = replay.target_player
+	def _save_metrics(conn, pid, analysis):
+		for table, rows in (
+			("apm", [analysis.apm]),
+			("farm_timings", analysis.farm_timings),
+			("researches", analysis.researches),
+			("epoch_top_units", analysis.units),
+		):
+			if not rows:
+				continue
+			# Identifiers come from internal dataclasses, all replay values are bound.
+			data = [asdict(row) for row in rows]
+			if table == "researches":
+				for item in data:
+					for key in (
+						"event_seq",
+						"building_id",
+						"building_type",
+						"status",
+						"timing_source",
+					):
+						item.pop(key)
+			names = ", ".join(data[0])
+			values = ", ".join(":" + key for key in data[0])
+			conn.executemany(
+				f"INSERT INTO {table}(match_player_id,{names}) VALUES(:match_player_id,{values})",
+				[dict(match_player_id=pid, **row) for row in data],
+			)
+
+	def participant_names(self, match_id: int) -> dict[int, str]:
+		"""Resolve the current display names by replay slot for this game."""
+		with self.connect() as conn:
+			return dict(
+				conn.execute(
+					"""SELECT mp.player_number, p.current_name
+				FROM match_players mp JOIN players p ON p.id=mp.player_id
+				WHERE mp.match_id=?""",
+					(match_id,),
+				)
+			)
+
+	@staticmethod
+	def _insert_participant(conn, mid, p, played_at):
+		# Replay timestamps are normalized to UTC ISO 8601 by the loader.
 		player_id = conn.execute(
 			"""
-			INSERT INTO players(aoe_user_id,current_name) VALUES(?,?)
-			ON CONFLICT(aoe_user_id) DO UPDATE SET current_name=excluded.current_name RETURNING id
+			INSERT INTO players(aoe_user_id,current_name,last_seen_at) VALUES(?,?,?)
+			ON CONFLICT(aoe_user_id) DO UPDATE SET
+				current_name=CASE WHEN excluded.last_seen_at > players.last_seen_at
+					THEN excluded.current_name ELSE players.current_name END,
+				last_seen_at=max(players.last_seen_at, excluded.last_seen_at)
+			RETURNING id
 		""",
-			(p.aoe_user_id, p.name),
+			(p.aoe_user_id, p.name, played_at),
 		).fetchone()[0]
-		civ_id = conn.execute(
+		civ_id = MatchDatabase._civ_id(conn, p)
+		return conn.execute(
+			"""
+			INSERT INTO match_players(match_id,player_id,player_number,color_number,
+				team_id,civ_id,elo_start,winner,analysis_version)
+			VALUES(?,?,?,?,?,?,?,?,?)
+		""",
+			(
+				mid,
+				player_id,
+				p.replay_slot,
+				p.color_number,
+				p.team_id,
+				civ_id,
+				p.elo,
+				p.winner,
+				ANALYSIS_VERSION,
+			),
+		).lastrowid
+
+	@staticmethod
+	def _civ_id(conn, p):
+		return conn.execute(
 			"""
 			INSERT INTO civs(civ_id,civ_name) VALUES(?,?)
 			ON CONFLICT(civ_id) DO UPDATE SET civ_name=excluded.civ_name RETURNING id
 		""",
 			(p.civilization, p.civ_name),
 		).fetchone()[0]
+
+	@staticmethod
+	def _insert_match(conn, replay):
 		map_id = None
 		if replay.game_map_id is not None:
 			map_id = conn.execute(
@@ -120,26 +213,18 @@ class MatchDatabase:
 			).fetchone()[0]
 		return conn.execute(
 			"""
-			INSERT INTO matches(match_uuid,file_name,played_at,duration_sec,duration_ms,player_id,
-				player_number,color_number,map_id,civ_id,elo_start,winner,match_type,is_rated,game_build,analysis_version)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			INSERT INTO matches(match_uuid,file_name,played_at,duration_ms,map_id,match_type,
+				is_rated,initial_age,game_build) VALUES(?,?,?,?,?,?,?,?,?)
 		""",
 			(
 				replay.match_uuid,
 				replay.file_name,
 				replay.played_at,
-				replay.duration_sec,
 				replay.duration_ms,
-				player_id,
-				p.replay_slot,
-				p.color_number,
 				map_id,
-				civ_id,
-				p.elo,
-				p.winner,
 				replay.match_type,
 				replay.is_rated,
+				replay.initial_age,
 				replay.game_build,
-				ANALYSIS_VERSION,
 			),
 		).lastrowid

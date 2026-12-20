@@ -2,7 +2,6 @@ BUILDING_FARM = 50
 UNIT_VILLAGER = 83
 ECONOMIC_UNITS = {UNIT_VILLAGER, 13, 17, 128}
 NON_COMBAT_UNITS = ECONOMIC_UNITS | {545}  # Transport Ship
-VILLAGER_BASE_SPEED = 0.8
 SPAM_TIME_THRESHOLD_MS = 320
 SPAM_DIST_THRESHOLD_TILES = 2.0
 SPAM_COMMAND_TYPES = ("Move", "Interact", "Patrol", "Guard")
@@ -40,6 +39,7 @@ MAPS_CATALOG: dict[int, dict[str, str]] = {
 	68: {"name": "Socotra", "openness": "open", "water_type": "land"},
 	71: {"name": "Kilimanjaro", "openness": "open", "water_type": "land"},
 	72: {"name": "Mountain Pass", "openness": "open", "water_type": "land"},
+	77: {"name": "MegaRandom", "openness": "unknown", "water_type": "unknown"},
 	83: {"name": "Land Nomad", "openness": "open", "water_type": "land"},
 	139: {"name": "Runestones", "openness": "open", "water_type": "land"},
 	140: {"name": "Habitability", "openness": "open", "water_type": "land"},

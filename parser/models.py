@@ -11,6 +11,7 @@ class PlayerInfo:
 	elo: int | None = None
 	winner: bool | None = None
 	color_number: int | None = None
+	team_id: int | None = None
 
 
 @dataclass
@@ -43,7 +44,7 @@ class ReplayData:
 	is_rated: bool = False
 	all_players: list[PlayerInfo] = field(default_factory=list)
 	game_build: int | None = None
-	warnings: list[str] = field(default_factory=list)
+	standard_rules: bool = True
 
 	@property
 	def duration_sec(self) -> int:
@@ -58,19 +59,28 @@ class Apm:
 	eapm_min: int | None = None
 	eapm_max: int | None = None
 	eapm_median: float | None = None
-	apm_efficiency: float | None = None
+
+	@property
+	def apm_efficiency(self) -> float | None:
+		"""Read-only report value. SQLite generates the stored ratio from the medians."""
+		if not self.apm_median or self.eapm_median is None:
+			return None
+		return self.eapm_median / self.apm_median
 
 
 @dataclass
 class Research:
-	event_seq: int
+	event_seq: int | None
 	tech_id: int
 	tech_name: str
 	category: str
 	building_id: int | None = None
 	clicked_at_ms: int | None = None
+	building_type: str | None = None
+	started_at_ms: int | None = None
 	finished_at_ms: int | None = None
-	outcome: str = "unresolved"
+	status: str = "unknown"
+	timing_source: str | None = None
 
 
 @dataclass
@@ -81,25 +91,11 @@ class FarmTiming:
 
 
 @dataclass
-class Movement:
-	method: str = "orders_v1"
-	tracked_villagers: int = 0
-	segment_count: int = 0
-	used_base_speed: bool = False
-	estimated_walk_sec: float | None = None
-	measured_walk_sec: float | None = None
-
-
-@dataclass
 class Epoch:
 	epoch_name: str
 	start_ms: int
 	end_ms: int
 	start_source: str
-	military_actions: int | None = None
-	eco_actions: int | None = None
-	other_actions: int | None = None
-	is_intensive: bool | None = None
 
 
 @dataclass
@@ -111,37 +107,10 @@ class RankedUnit:
 
 
 @dataclass
-class Activity:
-	military: int = 0
-	eco: int = 0
-	other: int = 0
-
-	def summary(self, duration_ms: int):
-		classified = self.military + self.eco
-		total = classified + self.other
-		return {
-			"military_apm": self.military * 60000 / duration_ms if duration_ms else None,
-			"eco_apm": self.eco * 60000 / duration_ms if duration_ms else None,
-			"military_share": self.military / classified if classified else None,
-			"eco_share": self.eco / classified if classified else None,
-			"coverage": classified / total if total else None,
-		}
-
-	def candidate_label(self, age: str) -> bool | None:
-		threshold = {"feudal": 60, "castle": 70}.get(age)
-		n = self.military + self.eco
-		if not n or threshold is None:
-			return None
-		return 100 * self.military >= threshold * n
-
-
-@dataclass
 class Analysis:
 	apm: Apm
-	activity: Activity = field(default_factory=Activity)
 	farm_timings: list[FarmTiming] = field(default_factory=list)
 	researches: list[Research] = field(default_factory=list)
 	epochs: list[Epoch] = field(default_factory=list)
-	movement: Movement = field(default_factory=Movement)
 	units: list[RankedUnit] = field(default_factory=list)
-	warnings: list[str] = field(default_factory=list)
+	farm_incomplete: bool = False
