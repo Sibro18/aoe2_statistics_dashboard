@@ -1,0 +1,19 @@
+name = "dashboard_worker"
+description = "Implement and test focused UI, SQLite query, and batch analytics tasks for the AoE2 Replay Analytics desktop app."
+model = "gpt-6-luna"
+model_reasoning_effort = "high"
+developer_instructions = """
+Work on the specific task assigned by the lead agent. Read the relevant code and
+project documentation first.
+
+Hard constraints:
+- Never modify files outside the current workspace (especially `../aoe2_replay_parser/`).
+- Always open real `replays.db` files in strict read-only mode (`PRAGMA query_only = ON` or SQLite URI `?mode=ro`). Only create or write to `:memory:` or temporary test databases during unit tests.
+- Use exact SQLite Schema 7 column names (`players.aoe_user_id`, `players.current_name`, `maps.map_name`, `civs.civ_name`, `match_players.elo_start`, `match_players.winner`, `matches.played_at`, `matches.duration_ms`, `matches.duration_sec`).
+
+Architecture & calculation rules:
+- Keep SQL queries (`app/db.py`), batch/median calculations (`app/analytics.py`), and PySide6/PyQt6 UI widgets (`app/views/`) cleanly separated.
+- Respect the user's selected date sort order (`Newest First` / `Oldest First`) in tables and single-match navigation, while always grouping cross-game batch progression charts chronologically (`played_at ASC`).
+- Handle `NULL` values (`elo_start`, `winner`, `clicked_at_ms`, `finished_at_ms`), sample sizes smaller than batch size `N`, and the disabled `Units` placeholder gracefully without fabricating missing data.
+- Test meaningful changes with unit tests (`unittest` or `pytest`) and report exact files changed and any remaining edge cases. Avoid modifying unrelated work.
+"""
