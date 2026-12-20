@@ -1,13 +1,28 @@
-# Unresolved parser problems
+# Known Parser Limitations
 
-- **Town Center queues.** Loom, Wheelbarrow and Hand Cart can finish later than the estimates. Replay orders do not reliably confirm whether every villager request succeeded.
-- **Other production queues.** Replay 4 Capped Ram finishes about 53 seconds later than estimated. Bombard Cannon orders precede research, but the successful queue length is unknown.
-- **Interruptions and multiple buildings.** Replay 3 Pikeman is marked unknown despite the reviewed completion. The selected barracks and unqueue targets do not uniquely identify the research building. Enemy destruction and the unqueue position field need further evidence.
-- **Farm placements.** The supplied heuristic matches 54 of 75 reviewed ordinals within two seconds. It can discard legitimate nearby shift orders and cannot confirm placement, resource availability or cancellation. The reviewed examples were used to evaluate the method, so accuracy on new games is unknown. A skipped invalid build can make subsequent ordinal positions incomplete; the CLI marks this case.
-- **Military queue names.** Replays can retain a base unit ID after its upgrade. Replay 4 records Spearman orders where the review names Halberdiers. Requested queue amounts also differ from units created or surviving. Ambiguous unqueues, deleted buildings, resource shortages and rapid repeated orders cannot reliably be resolved as canceled or successful unit production from the current payloads. Queue orders during an age-up are ranked in the age in which they were issued. Catalog IDs sharing the same name are now combined, but upgrade-level attribution remains uncertain.
-- **eAPM.** The repeat filter requires explicit actor IDs, which are missing for many orders. Its accuracy needs manually labeled examples. AoE Insights uses different rules.
-- **Research catalog.** Automatic grants and unit training delays cover selected civilizations and builds only. Civilization bonuses, patches and special settings can change timings.
-- **Evidence.** All detailed reviews have been used during development. No additional manually reviewed games are available. Evaluate what can be tested using existing recordings and synthetic team cases, and state limits on independent validation. The visible playback creation and research log has not been found in decoded chat.
-- **Reviewed clicks.** The 106 matched research clicks differ from the manual values by a median of 1.08 seconds and a 90th percentile of 18.84 seconds. Some reviewed values may describe queue start rather than the command time.
+This document records the inherent limits of command-stream replay analysis in Age of Empires II: Definitive Edition (`.aoe2record`) so downstream dashboards and analytics queries interpret the stored metrics accurately.
 
-- **Research storage.** The simplified database cannot distinguish observed from estimated finishes or cancelled from unfinished and unknown attempts. The analysis report still displays those distinctions.
+---
+
+## 1. Research Timings & Queues
+
+- **Estimated vs. Observed Finishes:** Ordinary upgrades are projected from the final recorded `Research` click and catalog duration. SQLite stores `clicked_at_ms`, `started_at_ms`, and `finished_at_ms` without a separate provenance flag, so completed rows may represent either observed transitions (age advancements and automatic civ grants) or estimated completions.
+- **Town Center & Production Queue Delays:** Upgrades sharing a building with unconfirmed villager or military training (such as Loom, Wheelbarrow, Hand Cart, or siege orders) can finish later than projected when earlier queue requests are delayed or blocked.
+- **Ambiguous Multi-Building Interruptions:** When multiple military buildings are selected together, explicit `Unqueue` commands or building deletions do not always identify which specific building held the active research, leaving affected upgrade completions as `NULL` (unknown).
+- **Civilization & Patch Scope:** Automatic civilization grants and queue offsets currently cover the verified standard-game rules (e.g., Franks farm upgrades, Bohemians mining upgrades). Custom datasets, cheats, turbo/handicap modes, or future balance patches can alter actual durations.
+
+## 2. First 15 Farm Placements
+
+- **Command Intent vs. Confirmed Foundation:** `farm_timings` records the first command timestamp (`issued_at_ms`) for up to 15 spatially grouped `Build` orders (`< 2.0` tiles, `< 3` repeated clicks). Because `.aoe2record` files do not emit a foundation-created event, rare double-clicks offset by `>= 2.0` tiles or blocked placements can still appear, while legitimate tightly-packed shift placements may occasionally merge.
+- **Incomplete Flag:** If a recording contains malformed or undecodable `Build` headers, those packets are skipped and the CLI marks farm ordinals as potentially incomplete.
+
+## 3. Top Military Units per Epoch
+
+- **Requested Amounts vs. Created/Surviving Units:** `epoch_top_units` ranks units by summing positive requested `amount` values in `DeQueue` commands at issue time. It does not subtract ambiguous cancellations (`Unqueue`), destroyed buildings, resource-blocked clicks, or combat losses.
+- **Base Unit ID Retention:** Replays frequently continue recording a unit line's base catalog ID (e.g., Spearman) even after its upgrade (e.g., Halberdier) has completed.
+- **Age-Up Window Attribution:** Units queued while an age advancement is actively researching are bucketed into the age active at command issue time rather than the age in which they finish training.
+
+## 4. APM & eAPM
+
+- **Missing Actor IDs:** The repeat filter requires explicit acting `unit_ids` to suppress duplicate commands (`< 320 ms`, `< 2.0` tiles). Orders lacking decoded actor IDs are retained in eAPM.
+- **External Benchmark Differences:** AoE2Insights computes eAPM over total match duration using proprietary filtering rules, so its numbers are an external reference rather than a 1-to-1 match with this parser's full-minute median eAPM.

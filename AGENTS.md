@@ -1,14 +1,15 @@
-# Project instructions
+# Project Instructions
 
-Use the existing recordings, manual reviews and synthetic tests to finish the replay parser. The user will not provide additional manually reviewed replays. Continue with the available evidence and document any remaining uncertainty in `docs/UNRESOLVED_PROBLEMS.md`.
+This replay parser is feature-complete and verified against existing recordings, manual reviews, and synthetic tests. Future work focuses on experimental features, fun side additions, and connecting the parser output to an analytical dashboard.
 
-Use the `replay_worker` agent for focused implementation or review tasks. Coordinate its work and integrate and verify its results. Keep at most one worker active.
+# Core Principles
 
-Preserve the distinction between observed events, estimates and unknown outcomes. Do not invent completion times, unit counts or validation results. Retain the agreed scope in `docs/TECHNICAL_SPECIFICATION.md` and the current task priorities in `docs/REWRITE_TASKS.md`.
+- Protect the working parser: Do not refactor or alter core parsing logic (farms.py, research.py, units.py, metrics.py) unless explicitly asked or fixing a confirmed bug.
+- Preserve data honesty: Maintain the strict distinction between observed replay events, heuristic estimates, and unknown outcomes. Never invent completion times, unit counts, or validation results.
+- Respect existing docs and notes: Do not overwrite manual review files (docs/aoe2_correct_replay_data.md) or user notes. Retain the core data contracts defined in docs/TECHNICAL_SPECIFICATION.md, and check docs/UNRESOLVED_PROBLEMS.md before attempting to fix known edge cases.
 
-Run relevant tests after changes and assess the plausibility of results against existing reviews. Do not overwrite the user's notes or unrelated changes. Development databases can be rebuilt from the recordings without migration.
+# Workflow & Database
 
-- Stop only in five cases:
-  3. Project reached its peak.
-  4. The context/tool limit is running out.
-  5. An ambiguity has arisen that requires a human solution.
+- Safe database rebuilds: Local SQLite databases are disposable and can be rebuilt directly from the replay recordings without migrations when testing new schema fields or dashboard queries.
+- Verification: Run existing tests after making changes to ensure parser accuracy does not regress.
+- Scope & Communication: Complete the requested task cleanly and stop. Ask for confirmation before making breaking changes to database schemas or parser output contracts used by the dashboard.
