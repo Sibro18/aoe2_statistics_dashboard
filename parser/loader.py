@@ -16,6 +16,16 @@ class UnsupportedReplay(ValueError):
 	"""Recording lacks a continuous, complete time base."""
 
 
+AGE_LABELS = {
+	"Feudal": "feudal", "Castle": "castle", "Imperial": "imperial",
+	"Феодальная": "feudal", "Замковая": "castle", "Имперская": "imperial",
+}
+AGE_MESSAGE = re.compile(
+	r"(?:<player_id,(\d+),\d+> advanced to the (Feudal|Castle|Imperial) Age\.|"
+	r"Игрок <player_id,(\d+),\d+> перешел в новую эпоху: (Феодальная|Замковая|Имперская) эпоха\.)"
+)
+
+
 def select_player(players: list[PlayerInfo], name: str) -> PlayerInfo:
 	matches = [p for p in players if p.name.strip().casefold() == name.strip().casefold()]
 	if len(matches) != 1:
@@ -24,14 +34,11 @@ def select_player(players: list[PlayerInfo], name: str) -> PlayerInfo:
 	return matches[0]
 
 
-def _partition_events(ops, slots):
+def _partition_events(ops, slots, initial_age=None):
 	"""Route one decoded stream by replay slot using the shared sync clock."""
 	events = {slot: [] for slot in slots}
 	clock = 0
 	resigned = set()
-	age_message = re.compile(
-		r"<player_id,(\d+),\d+> advanced to the (Feudal|Castle|Imperial) Age\."
-	)
 	for seq, op in enumerate(ops):
 		if "Sync" in op:
 			delta = op["Sync"]["time_increment"]
@@ -46,10 +53,14 @@ def _partition_events(ops, slots):
 				continue
 			if not isinstance(chat, dict) or chat.get("player") not in events:
 				continue
-			match = age_message.fullmatch(str(chat.get("message")))
-			if match and int(match[1]) == chat["player"]:
+			match = AGE_MESSAGE.fullmatch(str(chat.get("message")))
+			if match:
+				player_id = int(match[1] or match[3])
+				age_label = match[2] or match[4]
+				if player_id != chat["player"] or (initial_age == "dark" and clock < 60_000):
+					continue
 				events[chat["player"]].append(
-					GameEvent(clock, "SystemAge", {"age": match[2].lower()}, seq, "system")
+					GameEvent(clock, "SystemAge", {"age": AGE_LABELS[age_label]}, seq, "system")
 				)
 		elif "Action" in op:
 			action = op["Action"]
@@ -157,7 +168,12 @@ def load_replay(rec_path: str | Path) -> list[ReplayData]:
 	if not players or len({p.replay_slot for p in players}) != len(players):
 		raise UnsupportedReplay("Missing or duplicate human player slots")
 	slots = {p.replay_slot for p in players}
-	streams, duration, resigned = _partition_events(chapter["operations"], slots)
+	initial_age = {2: "dark", 3: "feudal", 4: "castle", 5: "imperial"}.get(
+		settings.get("starting_age_id")
+	)
+	streams, duration, resigned = _partition_events(chapter["operations"], slots, initial_age)
+	if duration < 780_000:
+		raise UnsupportedReplay("Match shorter than 13 minutes")
 	match_type = "undefined"
 	if len(teams) == 2 and len(humans) == len(settings["players"]):
 		if len(players) == 2:
@@ -180,9 +196,6 @@ def load_replay(rec_path: str | Path) -> list[ReplayData]:
 	)
 	map_id = settings.get("resolved_map_id") or settings.get("selected_map_id")
 	meta = MAPS_CATALOG.get(map_id, {})
-	initial_age = {2: "dark", 3: "feudal", 4: "castle", 5: "imperial"}.get(
-		settings.get("starting_age_id")
-	)
 	return [
 		ReplayData(
 			match_uuid=match_uuid,

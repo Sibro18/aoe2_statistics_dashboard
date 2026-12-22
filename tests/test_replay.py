@@ -1,4 +1,5 @@
 import io
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -6,12 +7,14 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from main import import_path
+from main import AnomalousReplayError, import_path, validate_analysis
 from parser.analyzers import analyze, analyze_apm, farm_timings, repeated
 from parser.database import MatchDatabase
 from parser.loader import (
 	UnsupportedReplay,
+	_partition_events,
 	_duel_ratings,
+	load_replay,
 	extract_events,
 	load_replay_for_player,
 	select_player,
@@ -29,6 +32,105 @@ from parser.models import (
 from parser.research import age_intervals, research_attempts
 
 SAMPLE = Path(__file__).resolve().parents[1] / "replays" / "4.aoe2record"
+
+
+class AgeSanityTests(unittest.TestCase):
+	def replay(self, duration=780000):
+		return ReplayData("id", "file.aoe2record", "2026-01-01", duration,
+			PlayerInfo("P", 1, 1, "Britons"), [], initial_age="dark")
+
+	def test_stale_age_ignored_but_later_russian_and_fast_ages_kept_by_slot(self):
+		ops = [
+			{"Sync": {"time_increment": 104}},
+			{"Chat": {"text": '{"player":1,"message":"<player_id,1,0> advanced to the Feudal Age."}'}},
+			{"Sync": {"time_increment": 59900}},
+			{"Chat": {"text": '{"player":2,"message":"Игрок <player_id,2,0> перешел в новую эпоху: Феодальная эпоха."}'}},
+			{"Sync": {"time_increment": 100000}},
+			{"Chat": {"text": '{"player":1,"message":"<player_id,1,0> advanced to the Castle Age."}'}},
+			{"PostGame": {"blocks": []}},
+		]
+		streams, _, _ = _partition_events(ops, {1, 2}, "dark")
+		self.assertEqual([(e.time_ms, e.payload["age"]) for e in streams[1]], [(160004, "castle")])
+		self.assertEqual([(e.time_ms, e.payload["age"]) for e in streams[2]], [(60004, "feudal")])
+
+	def test_exact_minute_boundary_and_non_dark_messages(self):
+		message = '{"player":1,"message":"<player_id,1,0> advanced to the Feudal Age."}'
+		for age, expected in (("dark", [60000]), ("feudal", [104, 60000])):
+			ops = [{"Sync": {"time_increment": 104}}, {"Chat": {"text": message}},
+				{"Sync": {"time_increment": 59896}}, {"Chat": {"text": message}},
+				{"PostGame": {"blocks": []}}]
+			streams, _, _ = _partition_events(ops, {1}, age)
+			self.assertEqual([e.time_ms for e in streams[1]], expected)
+
+	def test_slot_mismatch_is_ignored(self):
+		ops = [{"Sync": {"time_increment": 60000}},
+			{"Chat": {"text": '{"player":1,"message":"<player_id,2,0> advanced to the Feudal Age."}'}},
+			{"PostGame": {"blocks": []}}]
+		streams, _, _ = _partition_events(ops, {1, 2}, "dark")
+		self.assertEqual(streams[1], [])
+		self.assertEqual(streams[2], [])
+
+	def test_chain_rejects_missing_predecessor_and_allows_unfinished_imperial(self):
+		replay = self.replay()
+		analysis = Analysis(Apm(apm_median=2), researches=[Research(None, 102, "Castle Age", "age", finished_at_ms=700000)])
+		with self.assertRaisesRegex(AnomalousReplayError, "without Feudal"):
+			validate_analysis(replay, analysis)
+		analysis.researches = [Research(None, 101, "Feudal Age", "age", finished_at_ms=500000), Research(None, 102, "Castle Age", "age", finished_at_ms=700000)]
+		validate_analysis(replay, analysis)
+		analysis.researches.append(Research(None, 103, "Imperial Age", "age", finished_at_ms=600000))
+		with self.assertRaisesRegex(AnomalousReplayError, "chronological"):
+			validate_analysis(replay, analysis)
+		analysis.apm.apm_median = None
+		analysis.researches.pop()
+		with self.assertRaisesRegex(AnomalousReplayError, "APM median"):
+			validate_analysis(replay, analysis)
+
+	def test_short_match_boundary_does_not_import(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			path = Path(tmp) / "short.aoe2record"
+			path.write_bytes(b"mock")
+			chapter = {"zheader": {"replay": {"world_time": 0}, "game_settings": {
+				"players": [{"player_type": 2, "civ_id": 1, "player_number": 1,
+					"profile_id": 1, "name": "P", "resolved_team_id": 2}],
+				"starting_age_id": 2, "timestamp": 0}}, "operations": [{"PostGame": {"blocks": []}}]}
+			for duration, accepted in ((779999, False), (780000, True)):
+				with patch("parser.loader.aoe2rec_py.parse_rec", return_value={"chapters": [chapter]}), \
+					patch("parser.loader._partition_events", return_value=({1: []}, duration, set())):
+					if accepted:
+						self.assertEqual(load_replay(path)[0].duration_ms, duration)
+					else:
+						with self.assertRaisesRegex(UnsupportedReplay, "shorter than 13 minutes"):
+							load_replay(path)
+						with redirect_stdout(io.StringIO()):
+							import_path(path, None, Path(tmp) / "short.db")
+					with MatchDatabase(Path(tmp) / "short.db").connect() as conn:
+						self.assertEqual(conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0], 0)
+						self.assertFalse((Path(tmp) / "bad_replays.log").exists())
+
+	def test_bad_chain_is_logged_and_atomic_but_unfinished_progression_imports(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			file = root / "broken.aoe2record"
+			file.write_bytes(b"mock")
+			players = [PlayerInfo("P1", 1, 1, "Britons"), PlayerInfo("P2", 2, 1, "Britons")]
+			perspectives = [ReplayData("broken", file.name, "2026-01-01", 780000, p, [], all_players=players) for p in players]
+			valid = Analysis(Apm(apm_median=2), researches=[Research(None, 101, "Feudal Age", "age", finished_at_ms=400000), Research(None, 102, "Castle Age", "age", finished_at_ms=700000)])
+			broken = Analysis(Apm(apm_median=2), researches=[Research(None, 102, "Castle Age", "age", finished_at_ms=700000)])
+			with patch("main.load_replay", return_value=perspectives), patch("main.analyze", side_effect=[valid, broken]), redirect_stdout(io.StringIO()):
+				self.assertEqual(import_path(file, None, root / "bad.db"), 0)
+			with MatchDatabase(root / "bad.db").connect() as conn:
+				self.assertEqual(conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0], 0)
+			self.assertIn("broken.aoe2record", (root / "bad_replays.log").read_text())
+			self.assertIn("slot 2 (P2)", (root / "bad_replays.log").read_text())
+
+			file = root / "unfinished.aoe2record"
+			file.write_bytes(b"mock")
+			perspectives = [ReplayData("unfinished", file.name, "2026-01-01", 780000, p, [], all_players=players) for p in players]
+			unfinished = Analysis(Apm(apm_median=2), researches=[Research(None, 101, "Feudal Age", "age", finished_at_ms=400000), Research(None, 102, "Castle Age", "age", finished_at_ms=700000), Research(None, 103, "Imperial Age", "age")])
+			with patch("main.load_replay", return_value=perspectives), patch("main.analyze", return_value=unfinished), redirect_stdout(io.StringIO()):
+				self.assertEqual(import_path(file, None, root / "good.db"), 0)
+			with MatchDatabase(root / "good.db").connect() as conn:
+				self.assertEqual(conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0], 1)
 
 
 def event(ms, command, seq=0, **payload):
@@ -896,7 +998,7 @@ class ParticipantTests(DatabaseCase):
 			{"Action": {"world_time": 10, "action_data": {"Move": {"player_id": i}}}}
 			for i in (1, 1, 2, 3)
 		]
-		ops.extend([{"Sync": {"time_increment": 60000}}, {"PostGame": {}}])
+		ops.extend([{"Sync": {"time_increment": 780000}}, {"PostGame": {}}])
 		chapter = {"zheader": header, "operations": ops}
 		rec = self.path.parent / "team.aoe2record"
 		rec.write_bytes(b"fixture")
@@ -915,9 +1017,9 @@ class ParticipantTests(DatabaseCase):
 			self.assertEqual(
 				[tuple(r) for r in rows],
 				[
-					("team", 2, None, 2),
-					("team", 2, None, 1),
-					("team", 3, None, 1),
+					("team", 2, None, 0),
+					("team", 2, None, 0),
+					("team", 3, None, 0),
 					("team", 3, None, 0),
 				],
 			)

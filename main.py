@@ -9,6 +9,33 @@ from parser.loader import UnsupportedReplay, load_replay, select_player
 from parser.models import Analysis, ReplayData
 
 
+class AnomalousReplayError(ValueError):
+	"""A decoded replay violates a required sanity check."""
+
+
+def validate_analysis(replay: ReplayData, result: Analysis) -> None:
+	if replay.initial_age != "dark":
+		return
+	finished = {}
+	for row in result.researches:
+		if row.category == "age" and row.finished_at_ms is not None:
+			finished.setdefault(row.tech_name, []).append(row.finished_at_ms)
+	finished = {name: min(times) for name, times in finished.items()}
+	feudal = finished.get("Feudal Age")
+	castle = finished.get("Castle Age")
+	imperial = finished.get("Imperial Age")
+	if castle is not None and feudal is None:
+		raise AnomalousReplayError(f"slot {replay.target_player.replay_slot} ({replay.target_player.name}): Castle Age completed without Feudal Age completion")
+	if imperial is not None and (castle is None or feudal is None):
+		raise AnomalousReplayError(f"slot {replay.target_player.replay_slot} ({replay.target_player.name}): Imperial Age completed without Castle and Feudal Age completion")
+	if castle is not None and not feudal < castle:
+		raise AnomalousReplayError(f"slot {replay.target_player.replay_slot} ({replay.target_player.name}): Feudal and Castle Age completion times are not chronological")
+	if imperial is not None and (castle is None or not castle < imperial):
+		raise AnomalousReplayError(f"slot {replay.target_player.replay_slot} ({replay.target_player.name}): Castle and Imperial Age completion times are not chronological")
+	if result.apm.apm_median is None:
+		raise AnomalousReplayError(f"slot {replay.target_player.replay_slot} ({replay.target_player.name}): APM median is NULL")
+
+
 def elapsed(ms: int | None) -> str:
 	if ms is None:
 		return "unavailable"
@@ -68,6 +95,8 @@ def process_replay_file(
 	players = perspectives[0].all_players
 	target = select_player(players, player_name) if player_name is not None else None
 	results = [(r, analyze(r)) for r in perspectives]
+	for replay, result in results:
+		validate_analysis(replay, result)
 	match_id = db.save_participants(results, reanalyze=reanalyze)
 	if match_id is None:
 		print(f"[SKIP] {rec_path.name} already imported")
@@ -97,6 +126,10 @@ def import_path(
 			process_replay_file(file, player_name, db, reanalyze=reanalyze)
 		except UnsupportedReplay as e:
 			print(f"[SKIP] {file.name}: {e}")
+		except AnomalousReplayError as e:
+			print(f"[SKIP] {file.name}: {e}")
+			with (Path(db_path).parent / "bad_replays.log").open("a", encoding="utf-8") as log:
+				log.write(f"{file.name}: {e}\n")
 		except (
 			OSError,
 			sqlite3.Error,
@@ -116,7 +149,7 @@ def main():
 	cli.add_argument(
 		"path",
 		nargs="?",
-		default=Path(__file__).resolve().parent / "replays",
+		default=Path(__file__).resolve().parent / "replays/test_replays",
 		help="Replay file or directory",
 	)
 	selection = cli.add_mutually_exclusive_group()
