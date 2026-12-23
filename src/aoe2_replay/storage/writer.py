@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -5,7 +6,11 @@ from pathlib import Path
 
 from aoe2_replay.replay.models import Analysis, ReplayData
 
-DEFAULT_DB = Path(__import__("os").environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "aoe2-replay" / "replays.db"
+DEFAULT_DB = (
+	Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+	/ "aoe2-replay"
+	/ "replays.db"
+)
 SCHEMA_SQL = Path(__file__).with_name("schema.sql").read_text()
 ANALYSIS_VERSION = "1.11"
 
@@ -142,6 +147,44 @@ class MatchDatabase:
 				f"INSERT INTO {table}(match_player_id,{names}) VALUES(:match_player_id,{values})",
 				[dict(match_player_id=pid, **row) for row in data],
 			)
+
+	def match_id_for_uuid(self, match_uuid: str) -> int | None:
+		with self.connect() as conn:
+			row = conn.execute(
+				"SELECT id FROM matches WHERE match_uuid=?", (match_uuid,)
+			).fetchone()
+		return row[0] if row else None
+
+	def match_summary(self, match_id: int) -> dict:
+		with self.connect() as conn:
+			match = conn.execute(
+				"""SELECT m.match_uuid, m.played_at, m.duration_ms, ma.map_name
+				FROM matches m
+				LEFT JOIN maps ma ON ma.id=m.map_id
+				WHERE m.id=?""",
+				(match_id,),
+			).fetchone()
+			if match is None:
+				return {}
+			roster = conn.execute(
+				"""SELECT p.current_name, c.civ_name, mp.winner, a.apm_median,
+					f.issued_at_ms AS first_farm_ms
+				FROM match_players mp
+				JOIN players p ON p.id=mp.player_id
+				LEFT JOIN civs c ON c.id=mp.civ_id
+				LEFT JOIN apm a ON a.match_player_id=mp.id
+				LEFT JOIN farm_timings f ON f.match_player_id=mp.id AND f.farm_no=1
+				WHERE mp.match_id=?
+				ORDER BY mp.player_number""",
+				(match_id,),
+			).fetchall()
+		return {
+			"match_uuid": match["match_uuid"],
+			"played_at": match["played_at"],
+			"duration_ms": match["duration_ms"],
+			"map_name": match["map_name"],
+			"roster": [dict(row) for row in roster],
+		}
 
 	def participant_names(self, match_id: int) -> dict[int, str]:
 		"""Resolve the current display names by replay slot for this game."""

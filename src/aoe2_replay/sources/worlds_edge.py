@@ -1,4 +1,5 @@
 """Fetch and import recent AoE2 DE replays from the World's Edge match API."""
+
 from __future__ import annotations
 
 import argparse
@@ -16,14 +17,15 @@ import zipfile
 import zlib
 from uuid import UUID
 from pathlib import Path
-import sys
 
 from aoe2_replay.application.ingestion import import_replay, AnomalousReplayError
-from aoe2_replay.storage.writer import MatchDatabase
-from aoe2_replay.replay.loader import UnsupportedReplay, load_replay
+from aoe2_replay.storage.writer import MatchDatabase, DEFAULT_DB
+from aoe2_replay.replay.loader import UnsupportedReplay
 
 API_URL = "https://aoe-api.worldsedgelink.com/community/leaderboard/getRecentMatchHistory"
-LEADERBOARDS_URL = "https://aoe-api.worldsedgelink.com/community/leaderboard/getAvailableLeaderboards"
+LEADERBOARDS_URL = (
+	"https://aoe-api.worldsedgelink.com/community/leaderboard/getAvailableLeaderboards"
+)
 REPLAY_URL = "https://api.ageofempires.com/api/GameStats/AgeII/GetMatchReplay/"
 USER_AGENT = "aoe2-replay-parser/1.0 (replay analysis utility)"
 
@@ -37,7 +39,9 @@ def parse_ids(values: list[str] | None = None, ids_file: str | Path | None = Non
 		except (TypeError, ValueError) as exc:
 			raise ValueError(f"Invalid profile ID: {value!r}") from exc
 	if ids_file:
-		for line_number, line in enumerate(Path(ids_file).read_text(encoding="utf-8").splitlines(), 1):
+		for line_number, line in enumerate(
+			Path(ids_file).read_text(encoding="utf-8").splitlines(), 1
+		):
 			value = line.split("#", 1)[0].strip()
 			if not value:
 				continue
@@ -50,7 +54,9 @@ def parse_ids(values: list[str] | None = None, ids_file: str | Path | None = Non
 	return list(dict.fromkeys(ids))
 
 
-def request_bytes(url: str, *, delay: float, retries: int = 4, opener=None, sleeper=time.sleep) -> bytes:
+def request_bytes(
+	url: str, *, delay: float, retries: int = 4, opener=None, sleeper=time.sleep
+) -> bytes:
 	"""GET one URL, retrying rate limits and transient server failures."""
 	open_url = opener or urllib.request.urlopen
 	last_error: Exception | None = None
@@ -183,10 +189,7 @@ def match_uuid_metadata(match: dict) -> str | None:
 
 
 def already_imported(db: MatchDatabase, match_uuid: str | None) -> bool:
-	if not match_uuid:
-		return False
-	with db.connect() as conn:
-		return conn.execute("SELECT 1 FROM matches WHERE match_uuid=?", (match_uuid,)).fetchone() is not None
+	return bool(match_uuid) and db.match_id_for_uuid(match_uuid) is not None
 
 
 def replay_url_for_profile(match: dict, profile_id: int) -> str | None:
@@ -240,6 +243,7 @@ def import_record(path: Path, db: MatchDatabase, expected_uuid: str | None = Non
 	"""Run the same load/analyze/validate/save pipeline as main.py."""
 	return import_replay(path, db, expected_uuid=expected_uuid).status == "imported"
 
+
 def fetch_for_player(
 	profile_id: int,
 	db: MatchDatabase,
@@ -260,12 +264,16 @@ def fetch_for_player(
 			stats["errors"] += 1
 			return stats
 	try:
-		payload = json.loads(request_bytes(history_url(profile_id), delay=delay, opener=opener, sleeper=sleeper))
+		payload = json.loads(
+			request_bytes(history_url(profile_id), delay=delay, opener=opener, sleeper=sleeper)
+		)
 		matches = sorted(
 			get_matches(payload),
 			key=lambda match: (
 				match.get("completiontime", match.get("startgametime", 0))
-				if isinstance(match.get("completiontime", match.get("startgametime", 0)), (int, float))
+				if isinstance(
+					match.get("completiontime", match.get("startgametime", 0)), (int, float)
+				)
 				else 0
 			),
 			reverse=True,
@@ -315,7 +323,9 @@ def fetch_for_player(
 		try:
 			archive = request_bytes(url, delay=delay, opener=opener, sleeper=sleeper)
 			with tempfile.TemporaryDirectory(prefix="aoe2-fetch-") as temp_name:
-				record = extract_record(archive, Path(temp_name), f"{profile_id}-{match_id or 'match'}")
+				record = extract_record(
+					archive, Path(temp_name), f"{profile_id}-{match_id or 'match'}"
+				)
 				created = import_record(record, db, expected_uuid=match_uuid)
 			if created:
 				print(f"[OK] profile {profile_id} {name}: imported all participants")
@@ -329,7 +339,9 @@ def fetch_for_player(
 			stats["skipped"] += 1
 		except urllib.error.HTTPError as exc:
 			if exc.code == 404:
-				print(f"[ERR] profile {profile_id} {name}: replay URL expired or unavailable (HTTP 404)")
+				print(
+					f"[ERR] profile {profile_id} {name}: replay URL expired or unavailable (HTTP 404)"
+				)
 			else:
 				print(f"[ERR] profile {profile_id} {name}: HTTP {exc.code}: {exc.reason}")
 			stats["errors"] += 1
@@ -354,7 +366,7 @@ def main(argv: list[str] | None = None) -> int:
 	parser.add_argument("--ids", nargs="*", default=[], metavar="PROFILE_ID")
 	parser.add_argument("--ids-file", type=Path)
 	parser.add_argument("--limit", type=int, default=50)
-	parser.add_argument("--db", type=Path, default=Path("data/pro_replays.db"))
+	parser.add_argument("--db", type=Path, default=DEFAULT_DB)
 	parser.add_argument("--mode", choices=("all", "1v1", "team"), default="1v1")
 	parser.add_argument("--delay", type=float, default=1.5)
 	args = parser.parse_args(argv)
@@ -378,12 +390,18 @@ def main(argv: list[str] | None = None) -> int:
 		all_stats = {"imported": 0, "skipped": 0, "errors": 0}
 		for profile_id in ids:
 			stats = fetch_for_player(
-				profile_id, db, limit=args.limit, mode=args.mode, delay=args.delay,
+				profile_id,
+				db,
+				limit=args.limit,
+				mode=args.mode,
+				delay=args.delay,
 				ranked_match_types=ranked,
 			)
 			for key in all_stats:
 				all_stats[key] += stats[key]
-		print(f"Summary: Imported {all_stats['imported']}, Skipped {all_stats['skipped']}, Errors {all_stats['errors']}")
+		print(
+			f"Summary: Imported {all_stats['imported']}, Skipped {all_stats['skipped']}, Errors {all_stats['errors']}"
+		)
 		return int(all_stats["errors"] > 0)
 	except (ValueError, OSError, sqlite3.Error) as exc:
 		parser.error(str(exc))

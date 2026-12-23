@@ -1,57 +1,38 @@
-# Import design
+# Import workflow
 
-**Proposed behavior** for the [unified application](architecture.md).
-The existing file CLI and profile fetcher are the compatibility baseline.
+The desktop and both CLI commands use the [shared import service](../src/aoe2_replay/application/ingestion.py).
+For installation and command examples see the [quick start](../README.md).
 
-## What users see
+## Local files
 
-| Action | Expected behavior |
-| --- | --- |
-| Drop one or more local `.aoe2record` files or use **Import files** | Queue every accepted path. Show progress and a reason for each skip or failure. Offer **Open match** on success or a known duplicate, even if current filters hide it. |
-| Choose **Collect by profile** | Enter one or more positive profile IDs, mode and limit. Show discovered, downloaded, imported, skipped and failed counts. Provide cancellation and retry of failed items. |
-| Enable **Watch folder** or **Follow profiles** | Process newly available completed recordings while the app runs. Display last check, next retry and paused state. |
-| Browse an existing external database | Keep it read-only. Clearly identify the managed library and require switching back to it before importing. |
+1. Open the managed library and drag local `.aoe2record` files onto the
+   window or use **Import files**. The [desktop import queue](../src/aoe2_replay/desktop/import_queue.py)
+   runs separately from dashboard queries. Cancelling pending files leaves the
+   active transaction to finish.
+2. The service decodes once, checks an expected GUID for downloads and verifies
+   any requested player name before saving. It analyzes and validates every
+   human perspective. Incomplete recordings are excluded.
+3. [MatchDatabase.save_participants](../src/aoe2_replay/storage/writer.py)
+   checks identity under `BEGIN IMMEDIATE`, fills missing participants, skips
+   existing ones and replaces metrics only for explicit reanalysis. A write
+   failure rolls back the game.
+4. Results include the match ID for successful or duplicate imports. The
+   dashboard refreshes its read-only queries after commit. The managed library
+   is the only destination for desktop imports. Browsing an external file
+   leaves it read-only.
 
-Use one explicit, resolved library path for all jobs in a session. Create a
-fresh default library under the user's application data directory. Offer to
-adopt existing data by making a consistent SQLite backup into a new managed file
-and validating the copy. Never repurpose a browsed file automatically.
-Keep CLI `--db` support. Reject incompatible schemas with a clear recovery path.
-
-## Shared import contract
-
-1. Assign a job ID and capture the target library, source, local path, optional
-   expected GUID and explicit reanalysis flag. Keep downloaded files alive
-   until the worker finishes. Use a bounded queue and per-item cancellation.
-2. Load once and check any expected GUID against the decoded identity. Keep
-   the loader's hash fallback for local files without a GUID. Analyze every
-   human participant and apply the existing validation before a write.
-3. Use `MatchDatabase.save_participants` in the writer. It checks identities
-   under `BEGIN IMMEDIATE`, fills missing participants, skips existing ones and
-   replaces metrics only for explicit reanalysis. Roll back the entire game
-   on failure. Retry transient lock contention with a bounded delay.
-4. Return a structured result with job ID, library, source, status, reason,
-   match UUID and local match ID when available. Resolve the ID by UUID when
-   the existing writer returns `None` on a duplicate. Distinguish imported,
-   duplicate, unsupported, rejected, failed and cancelled. A watcher can also
-   defer unfinished input. The CLI formats results and Qt renders them.
-5. After commit, notify the active library's readers. Coalesce bursts, invalidate
-   stale query generations and refresh player counts, filter choices and views.
-   Preserve the selected player or population, valid filters and sort order.
-   The current database-open handler selects a default player, so add a distinct
-   refresh path. Ignore stale UI events from another library without redirecting
-   their writes. Cancellation stops queued work and lets an active transaction
-   finish or roll back. Always report a completed commit accurately.
+To use data from an existing library today, open it with **Browse** or the
+desktop `--db` option. An optional adoption workflow using a validated SQLite
+backup into a fresh managed file is future work.
 
 ## World’s Edge collection
 
-Extract the HTTP and archive functions from the [current fetcher](../src/aoe2_replay/sources/worlds_edge.py).
-Keep the current policy visible in both interfaces.
+The [collector](../src/aoe2_replay/sources/worlds_edge.py) currently runs through
+`aoe2-replay-fetch`. Desktop profile controls are planned.
 
 - Use the external profile ID (`players.aoe_user_id`). The dropdown currently
-  stores SQLite `players.id`. Expose the external field separately and disable
-  collection for an unknown profile. A requested profile selects the replay
-  perspective for download. Import all human players.
+  stores the local SQLite key `players.id`. A requested profile selects the
+  replay perspective for download. The collector saves all human players.
 - Deduplicate positive IDs, load ranked mappings once per batch and process
   recent history newest first. Defaults are ranked 1v1, up to 50 successful
   imports per profile and a 1.5-second request delay. “All” currently covers
@@ -60,15 +41,15 @@ Keep the current policy visible in both interfaces.
 - A numeric API match ID locates the download. The replay GUID identifies
   the game. Preserve the metadata GUID requirement and mismatch rejection.
   The current fetcher skips any known UUID before download, even for partial
-  rosters. Keep this fast path for normal collection. Provide explicit repair
-  via local import or a deliberate refetch that bypasses the precheck.
-- Retain bounded retries for timeouts, 429 and server errors. Report an expired
-  404 separately. Bound download and expanded sizes, restrict download hosts,
-  require a single recording for ZIP, and handle gzip or raw bytes. Stage to a
-  generated filename and clean up on all exits. Mock the transport and clock
-  in tests. Automated polling must avoid overlapping requests for a profile.
+  rosters. Keep this fast path for normal collection. Repair missing participants
+  via local import. A deliberate remote refetch is a possible extension.
+- The collector retries timeouts, 429 and server errors and reports expired
+  404 links separately. It accepts a ZIP containing one recording, gzip or raw
+  bytes and uses temporary files. Before enabling automatic collection, add
+  download and expansion limits, constrain download hosts and prevent
+  overlapping requests for a profile.
 
-## Two meanings of live
+## Planned live features
 
 **Automatic post-match analysis** is the initial target. Coalesce folder events,
 check size and modification time across scans, then parse a stable snapshot.

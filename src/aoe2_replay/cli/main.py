@@ -61,7 +61,9 @@ def report(replay: ReplayData, result: Analysis, match_id: int, display_name: st
 		print("    Most queued military units:", ", ".join(names) or "none identified")
 
 
-def process_replay_file(rec_path: Path, player_name: str | None, db: MatchDatabase, *, reanalyze=False):
+def process_replay_file(
+	rec_path: Path, player_name: str | None, db: MatchDatabase, *, reanalyze=False
+):
 	result = import_replay(rec_path, db, player_name=player_name, reanalyze=reanalyze)
 	if result.status == "duplicate":
 		print(f"[SKIP] {rec_path.name} already imported")

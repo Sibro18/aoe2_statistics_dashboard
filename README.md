@@ -17,6 +17,26 @@ python3 -m venv .venv
 For CLI-only use, install with `.venv/bin/python -m pip install -e .`.
 The original repositories and their virtual environments are unnecessary.
 
+## Use the desktop
+
+Drop completed `.aoe2record` files on the window or choose **Import files**.
+The app analyzes each human participant in the background. The dashboard
+refreshes after the game is saved. Dropping the same game again keeps the
+existing metrics.
+
+Select an import result and choose **Open match** to see its map, duration,
+players, outcomes, median APM and first farm estimates. **Cancel pending**
+leaves the active recording to finish. The queue holds up to 128 files,
+including the active one.
+
+The managed library starts empty on a new installation. On Linux it lives
+at `$XDG_DATA_HOME/aoe2-replay/replays.db`, normally
+`~/.local/share/aoe2-replay/replays.db`. Use **Browse** to inspect an existing
+schema 7 database read-only. Switch back to the managed library to import.
+Existing databases are never automatically copied, rebuilt or merged.
+Both command-line importers use this same library unless you specify `--db`.
+Desktop imports log filenames and outcomes in `imports.log` beside the library.
+
 ## Import and inspect recordings
 
 ```bash

@@ -4,7 +4,6 @@ import argparse
 import shutil
 import sqlite3
 from pathlib import Path
-import sys
 
 ROOT = Path.cwd()
 from aoe2_replay.replay.analyzers import analyze

@@ -27,12 +27,17 @@ not automatically require a schema migration.
 
 Each process opens its own SQLite connections. The query pool in
 [desktop/jobs.py](../src/aoe2_replay/desktop/jobs.py) discards stale results
-by channel and generation. An import must survive filter changes, so it needs
-a separate queue. The desktop should move paths, identifiers and compact
-results across process boundaries and keep full event streams in the decoder.
+by channel and generation. The [import queue](../src/aoe2_replay/desktop/import_queue.py)
+runs one recording at a time in a separate worker process. It passes paths,
+identifiers and compact results across process boundaries and keeps full
+event streams in the decoder.
 See the [import workflow](ingestion.md) for user-facing behavior.
 
 ## Roadmap and acceptance checks
+
+The package, shared ingestion and desktop import are the first three stages.
+Profile collection is available through the CLI. Its desktop controls and
+automatic post-match monitoring are future work.
 
 | Stage | Acceptance check |
 | --- | --- |
