@@ -10,9 +10,9 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
-from parser.database import MatchDatabase
-from parser.models import Analysis, Apm, PlayerInfo, ReplayData
-from tools import fetch_replays
+from aoe2_replay.storage.writer import MatchDatabase
+from aoe2_replay.replay.models import Analysis, Apm, PlayerInfo, ReplayData
+from aoe2_replay.sources import worlds_edge as fetch_replays
 
 
 def encoded_options(match_uuid):
@@ -81,7 +81,7 @@ class FetchReplayTests(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as temp:
 			path = Path(temp) / "temp.aoe2record"
 			path.write_bytes(b"mock")
-			with patch.object(fetch_replays, "load_replay", return_value=[replay]):
+			with patch("aoe2_replay.application.ingestion.load_replay", return_value=[replay]):
 				with self.assertRaisesRegex(ValueError, "does not match"):
 					fetch_replays.import_record(path, self.db, expected_uuid=str(uuid4()))
 		with self.db.connect() as conn:
@@ -130,8 +130,8 @@ class FetchReplayTests(unittest.TestCase):
 			for player in players
 		]
 		with patch.object(fetch_replays.tempfile, "TemporaryDirectory", tracking_tempdir), \
-			patch.object(fetch_replays, "load_replay", return_value=perspectives), \
-			patch.object(fetch_replays, "analyze", return_value=Analysis(Apm(apm_median=3))):
+			patch("aoe2_replay.application.ingestion.load_replay", return_value=perspectives), \
+			patch("aoe2_replay.application.ingestion.analyze", return_value=Analysis(Apm(apm_median=3))):
 			stats = fetch_replays.fetch_for_player(
 				12, self.db, delay=0, opener=opener, sleeper=lambda _: None, ranked_match_types={6}
 			)

@@ -4,10 +4,10 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from parser.analyzers import analyze
-from parser.database import MatchDatabase
-from parser.models import GameEvent, PlayerInfo, ReplayData
-from tools.calibrate import compare, reviews, time_matches
+from aoe2_replay.replay.analyzers import analyze
+from aoe2_replay.storage.writer import MatchDatabase
+from aoe2_replay.replay.models import GameEvent, PlayerInfo, ReplayData
+from aoe2_replay.cli.calibrate import compare, reviews, time_matches
 
 
 class CalibrationTests(unittest.TestCase):

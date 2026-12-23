@@ -2,8 +2,8 @@
 
 import unittest
 
-from parser.farms import farm_timings
-from parser.models import GameEvent, PlayerInfo, ReplayData
+from aoe2_replay.replay.farms import farm_timings
+from aoe2_replay.replay.models import GameEvent, PlayerInfo, ReplayData
 
 
 def farm(t, seq, x=10.0, y=10.0):
@@ -57,7 +57,7 @@ class FarmHeuristicTests(unittest.TestCase):
 		self.assertEqual(estimate(other, own), [(2, 1000)])
 
 	def test_other_players_bad_payload_does_not_mark_coverage_incomplete(self):
-		from parser.analyzers import analyze
+		from aoe2_replay.replay.analyzers import analyze
 
 		r = ReplayData(
 			"game",
@@ -74,7 +74,7 @@ class FarmHeuristicTests(unittest.TestCase):
 	def test_raw_build_payload_and_malformed_orders(self):
 		import struct
 
-		from parser.analyzers import analyze
+		from aoe2_replay.replay.analyzers import analyze
 
 		def raw(t, seq, player, data):
 			return GameEvent(t, "Build", {"player_id": player, "data": list(data)}, seq)
@@ -94,7 +94,7 @@ class FarmHeuristicTests(unittest.TestCase):
 		import contextlib
 		import io
 
-		from main import report
+		from aoe2_replay.cli.main import report
 
 		output = io.StringIO()
 		with contextlib.redirect_stdout(output):
@@ -109,7 +109,7 @@ class FarmHeuristicTests(unittest.TestCase):
 		)
 
 	def test_short_match_still_collects_farms(self):
-		from parser.analyzers import analyze
+		from aoe2_replay.replay.analyzers import analyze
 
 		r = ReplayData(
 			"game",
@@ -124,7 +124,7 @@ class FarmHeuristicTests(unittest.TestCase):
 		self.assertEqual([x.issued_at_ms for x in result.farm_timings], [1000])
 
 	def test_full_event_stream_is_read_once(self):
-		from parser.analyzers import analyze
+		from aoe2_replay.replay.analyzers import analyze
 
 		class ReadOnce:
 			def __init__(self, events):

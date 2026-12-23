@@ -8,12 +8,12 @@ from contextlib import closing
 from pathlib import Path
 from statistics import median
 
-from parser.catalog import TECH_CATALOG
-from parser.constants import BUILDING_FARM
-from parser.database import DEFAULT_DB
-from parser.loader import load_replay
+from aoe2_replay.replay.catalog import TECH_CATALOG
+from aoe2_replay.replay.constants import BUILDING_FARM
+from aoe2_replay.storage.writer import DEFAULT_DB
+from aoe2_replay.replay.loader import load_replay
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path.cwd()
 
 
 def key(name):
@@ -258,7 +258,7 @@ def compare(db, text, player, files, verbose=False, replays=None):
 def main():
 	cli = argparse.ArgumentParser(description=__doc__)
 	cli.add_argument("--db", type=Path, default=DEFAULT_DB)
-	cli.add_argument("--notes", type=Path, default=ROOT / "docs/aoe2_correct_replay_data.md")
+	cli.add_argument("--notes", type=Path, default=ROOT / "docs/parser/aoe2_correct_replay_data.md")
 	cli.add_argument("--player", default="Sibro")
 	cli.add_argument("--verbose", action="store_true")
 	cli.add_argument(

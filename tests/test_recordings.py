@@ -14,9 +14,9 @@ from pathlib import Path
 
 import aoe2rec_py
 
-from main import import_path
-from parser.catalog import TECH_CATALOG, UNIT_NAMES
-from parser.constants import NON_COMBAT_UNITS
+from aoe2_replay.cli.main import import_path
+from aoe2_replay.replay.catalog import TECH_CATALOG, UNIT_NAMES
+from aoe2_replay.replay.constants import NON_COMBAT_UNITS
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = [ROOT / "replays" / f"{stem}.aoe2record" for stem in ("1", "2", "3", "4", "5", "6")]

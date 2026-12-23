@@ -1,91 +1,52 @@
-# AoE2 DE replay parser
+# AoE2 Replay
 
-Compare human players in Age of Empires II Definitive Edition replays. The CLI decodes each game once and saves a shared match and separate player metrics in SQLite.
+Analyze Age of Empires II Definitive Edition recordings in a PySide6 dashboard
+or from the command line. The package includes the parser, SQLite schema,
+World’s Edge collector and charts for farm timings, APM and research.
 
-## Quick start
+## Install
 
-Tested on Linux x86_64 with Python 3.11 and SQLite 3.40.1. Run these commands from the project root.
+Use Python 3.11 or newer. From the repository root on Linux, run
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python main.py replays --player "Sibro"
+.venv/bin/python -m pip install -e '.[desktop]'
+.venv/bin/aoe2-replay-desktop
 ```
 
-Place your own `.aoe2record` files in `replays/` and replace Sibro with your in-game name. With no arguments, the CLI scans that folder for Sibro. A directory import reads its immediate files only.
+For CLI-only use, install with `.venv/bin/python -m pip install -e .`.
+The original repositories and their virtual environments are unnecessary.
 
-Use `--player` to require a specific player and print their report alongside the roster. Use `--all-players` to accept any roster and print every human player's report. Both modes save all human participants. Use `--reanalyze` to recompute an existing game for everyone.
+## Import and inspect recordings
 
 ```bash
-.venv/bin/python main.py replays --all-players
-.venv/bin/python main.py replays/4.aoe2record --player "Sibro" --reanalyze
-.venv/bin/python main.py replays --player "Sibro" --db data/trial.db
+.venv/bin/aoe2-replay replays/ --all-players --db data/trial.db
+.venv/bin/aoe2-replay-desktop --db data/trial.db
 ```
 
-The default database is `data/replays.db`. Schema 7 skips existing participants, adds missing ones and commits each game in one transaction. Duplicate games print a skip message. If an older schema is incompatible, choose a fresh database path and import the original recordings again.
+Pass a file or a directory containing `.aoe2record` files. Repeated imports
+skip existing participants. Use `--player NAME` to require a player in the
+recording, and `--reanalyze` to deliberately replace existing metrics.
+The CLI writes to its `--db` target. The desktop opens a `--db` target read-only.
 
-## Reading the report
-
-- APM and eAPM use complete game minutes. SQLite generates efficiency from median eAPM divided by median APM. A zero or missing denominator gives NULL.
-- Age advancement times come from player-specific replay notifications. Other upgrade estimates account for work at the same building and selected unit-training delays. Automatic Frankish farm and Bohemian mining upgrades use observed age transitions.
-- Farm timings are placement estimates based on nearby repeated build commands. They are not confirmed placements. The CLI flags incomplete coverage if a build command cannot be decoded, and continues processing later commands. Military rankings use requested queue amounts for Dark, Feudal, Castle and Imperial Age. They do not claim units were created.
-- The CLI shows research status and source during analysis. SQLite stores only click, start and finish times, so it cannot distinguish cancelled, unfinished and unknown attempts or directly label estimated finishes.
-
-### Replay identity
-
-The only stored player name is `players.current_name`. The most recent game timestamp for a profile determines its name. Older games display the same current name. The `--player` filter checks names recorded in the input file before import. Use `--all-players` to include replays recorded under different names.
-
-The CLI prints the replay slot and the color number separately. SQLite keeps the original slot in `match_players.player_number` for command attribution and stores the derived value in `match_players.color_number` (header color ID plus one). For example, slot 1 and color P6 can refer to the same player. Unknown colors remain empty.
-
-### Compare the participants in SQLite
-
-Join shared games to participants by `match_id` and metrics to participants by `match_player_id`. This query includes players who queued no military units.
-
-```sql
-SELECT m.file_name, p.current_name, c.civ_name, mp.elo_start, mp.winner,
-       a.apm_median, a.eapm_median, u.epoch_name, u.rank, u.unit_name
-FROM matches AS m
-JOIN match_players AS mp ON mp.match_id = m.id
-JOIN players AS p ON p.id = mp.player_id
-JOIN civs AS c ON c.id = mp.civ_id
-JOIN apm AS a ON a.match_player_id = mp.id
-LEFT JOIN epoch_top_units AS u ON u.match_player_id = mp.id
-ORDER BY m.id, mp.player_number,
-         CASE u.epoch_name WHEN 'dark' THEN 0 WHEN 'feudal' THEN 1 WHEN 'castle' THEN 2 ELSE 3 END,
-         u.rank;
-```
-
-## Inspect chat and check reviewed games
-
-Run these commands from the project root. The chat tool lists the messages exposed by `aoe2rec_py.RecSummary.get_chat()`. The six reviewed files contain age announcements and player messages. The perspective-specific creation and research log was absent.
+## Collect recent ranked games
 
 ```bash
-.venv/bin/python -m tools.inspect_chat replays/1.aoe2record
-.venv/bin/python main.py replays --all-players --reanalyze
-.venv/bin/python -m tools.calibrate --verbose --replays replays
+.venv/bin/aoe2-replay-fetch --ids 271202 --mode 1v1 --limit 5 --db data/trial.db
 ```
 
-The comparison tool reads the SQLite database and `docs/aoe2_correct_replay_data.md`. Use `--notes` for another review in the same format, `--player` for a different profile or append recording filenames to select a subset. Without `--replays`, it compares only stored farm orders. The optional scan checks for timing matches beyond order 15. It leaves the database and notes unchanged.
+Replace the example with a World’s Edge profile ID. This command uses the
+network. It imports all human perspectives for each accepted replay. The
+limit counts successful imports per profile. Use `--help` for file input,
+other modes and request pacing.
 
-To export every value returned by `aoe2rec-py` for a recording and inspect its fields, see [replay evidence and accuracy](docs/REPLAY_EVIDENCE.md). The export can include player names and chat.
-
-## Project layout
-
-| Path | Purpose |
-| --- | --- |
-| `main.py` | Command-line interface and reports |
-| `parser/` | Decoding, analysis, game catalog and SQLite schema |
-| `tests/` | Unit and replay regression tests |
-| `docs/` | [Specification](docs/TECHNICAL_SPECIFICATION.md), [validation](docs/VALIDATION.md) and [tasks](docs/REWRITE_TASKS.md) |
-| `replays/` | Local input recordings, ignored by Git |
-| `data/` | Local SQLite databases, ignored by Git |
-
-## Testing
+## Tests and documentation
 
 ```bash
-.venv/bin/python -m unittest discover -s tests -v
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests
 ```
 
-Tests use temporary databases. Checks for specific local recordings skip when those files are absent. The sample filenames refer to the original validation recordings. Use different names for unrelated games.
-
-Replay decoding uses [aoe2rec-py](https://pypi.org/project/aoe2rec-py/). Catalog data comes from the [Siege Engineers AoE2 tech tree](https://github.com/SiegeEngineers/aoe2techtree).
+Tests use temporary databases and mocked HTTP. Some regression checks skip
+when the six private recordings are unavailable. See the [documentation index](docs/README.md)
+for [metric limitations](docs/parser/UNRESOLVED_PROBLEMS.md), the
+[dashboard guide](docs/dashboard/README.md) and [architecture](docs/architecture.md).

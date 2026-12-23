@@ -6,12 +6,11 @@ import sqlite3
 from pathlib import Path
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-from parser.analyzers import analyze
-from parser.loader import load_replay
+ROOT = Path.cwd()
+from aoe2_replay.replay.analyzers import analyze
+from aoe2_replay.replay.loader import load_replay
 
-DEFAULT_DB = ROOT / 'data/replays.db'
+from aoe2_replay.storage.writer import DEFAULT_DB
 DEFAULT_SOURCE = ROOT / 'replays'
 DEFAULT_OUT = ROOT / 'data/anomalies'
 AGE_LIMITS = {'Feudal Age': 330_000, 'Castle Age': 720_000, 'Imperial Age': 1_080_000}
@@ -30,7 +29,8 @@ def main():
     ap.add_argument('--out', type=Path, default=DEFAULT_OUT)
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(args.db)
+    con = sqlite3.connect(Path(args.db).expanduser().resolve().as_uri() + '?mode=ro', uri=True)
+    con.execute('PRAGMA query_only=ON')
     con.row_factory = sqlite3.Row
     matches = con.execute('SELECT * FROM matches').fetchall()
     anomalies = {}

@@ -2,7 +2,7 @@ AoE2 DE Replay Parser — Technical Specification
 
 **Status:** Released (v1.0 · Analysis 1.11 · SQLite Schema 7)  
 **Target Environment:** Python 3.11+, `aoe2rec-py` 0.1.25, SQLite 3.40+  
-**Reference:** See [Validation Report](https://www.google.com/VALIDATION.md) for baseline accuracy and [Known Limitations](https://www.google.com/UNRESOLVED_PROBLEMS.md) for edge-case boundaries.
+**Reference:** See [Validation Report](VALIDATION.md) for baseline accuracy and [Known Limitations](UNRESOLVED_PROBLEMS.md) for edge-case boundaries.
 
 ---
 

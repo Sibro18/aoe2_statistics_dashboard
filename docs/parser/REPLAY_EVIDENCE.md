@@ -3,7 +3,7 @@
 Run this from the project root to export all values returned by the pinned `aoe2rec-py` parser and a separate inventory of their paths and types.
 
 ```bash
-.venv/bin/python -m tools.replay_evidence replays/1.aoe2record --json /tmp/replay-1.json --inventory /tmp/replay-1-fields.json
+.venv/bin/python -m aoe2_replay.cli.replay_evidence replays/1.aoe2record --json /tmp/replay-1.json --inventory /tmp/replay-1-fields.json
 ```
 
 The full JSON retains every value returned by `parse_rec`, including headers, all operations and raw payload arrays. JSON arrays represent Python tuples. The inventory counts each path and value type, including every list and tuple element. Exporting replay 1 produced about 26 MB of JSON. These files can contain player names, chat and match details. Keep exports local unless you intend to share them.

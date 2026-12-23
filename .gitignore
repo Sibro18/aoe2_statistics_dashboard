@@ -1,16 +1,23 @@
-# Local recordings and generated SQLite databases
-/replays/*
-!/replays/.gitkeep
+# Original repositories, retained locally for comparison
+/aoe2_replay_dashboard/
+/aoe2_replay_parser/
+
+# Recordings, local libraries and evidence exports
+/replays/
 /data/
+/data_sources/
+/exports/
 *.aoe2record
 *.db
 *.db-*
 *.sqlite
-*.sqlite3
 *.sqlite-*
+*.sqlite3
 *.sqlite3-*
+*.log
+replay-*.json
 
-# Python environment, build output and test caches
+# Local Python and editor files
 .venv/
 venv/
 __pycache__/
@@ -23,25 +30,19 @@ dist/
 .mypy_cache/
 .coverage*
 htmlcov/
-
-# Machine-specific configuration
 .vscode/
 .idea/
 .DS_Store
-*.log
 .env
 .env.*
 !.env.example
 .aws/
 .ssh/
+.agents/
+*.pem
+*.key
 /.codex/*
 !/.codex/config.toml
 !/.codex/agents/
 /.codex/agents/*
-!/.codex/agents/replay_worker.toml
-/.codex.previous.toml
-.agents/
-*.pem
-*.key
-id_ed25519*
-id_rsa*
+!/.codex/agents/replay_coder.toml

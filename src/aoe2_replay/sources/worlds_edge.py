@@ -18,14 +18,9 @@ from uuid import UUID
 from pathlib import Path
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-	sys.path.insert(0, str(ROOT))
-
-from main import AnomalousReplayError, validate_analysis
-from parser.analyzers import analyze
-from parser.database import MatchDatabase
-from parser.loader import UnsupportedReplay, load_replay
+from aoe2_replay.application.ingestion import import_replay, AnomalousReplayError
+from aoe2_replay.storage.writer import MatchDatabase
+from aoe2_replay.replay.loader import UnsupportedReplay, load_replay
 
 API_URL = "https://aoe-api.worldsedgelink.com/community/leaderboard/getRecentMatchHistory"
 LEADERBOARDS_URL = "https://aoe-api.worldsedgelink.com/community/leaderboard/getAvailableLeaderboards"
@@ -243,14 +238,7 @@ def log_bad_replay(db_path: Path, filename: str, reason: str) -> None:
 
 def import_record(path: Path, db: MatchDatabase, expected_uuid: str | None = None) -> bool:
 	"""Run the same load/analyze/validate/save pipeline as main.py."""
-	perspectives = load_replay(path)
-	if expected_uuid is not None and any(replay.match_uuid != expected_uuid for replay in perspectives):
-		raise ValueError("Replay GUID does not match the GUID in API match metadata")
-	results = [(replay, analyze(replay)) for replay in perspectives]
-	for replay, result in results:
-		validate_analysis(replay, result)
-	return db.save_participants(results) is not None
-
+	return import_replay(path, db, expected_uuid=expected_uuid).status == "imported"
 
 def fetch_for_player(
 	profile_id: int,

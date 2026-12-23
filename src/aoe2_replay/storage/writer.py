@@ -3,9 +3,9 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
-from .models import Analysis, ReplayData
+from aoe2_replay.replay.models import Analysis, ReplayData
 
-DEFAULT_DB = Path(__file__).resolve().parents[1] / "data" / "replays.db"
+DEFAULT_DB = Path(__import__("os").environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "aoe2-replay" / "replays.db"
 SCHEMA_SQL = Path(__file__).with_name("schema.sql").read_text()
 ANALYSIS_VERSION = "1.11"
 

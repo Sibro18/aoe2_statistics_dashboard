@@ -3,37 +3,10 @@ import argparse
 import sqlite3
 from pathlib import Path
 
-from parser.analyzers import analyze
-from parser.database import DEFAULT_DB, MatchDatabase
-from parser.loader import UnsupportedReplay, load_replay, select_player
-from parser.models import Analysis, ReplayData
-
-
-class AnomalousReplayError(ValueError):
-	"""A decoded replay violates a required sanity check."""
-
-
-def validate_analysis(replay: ReplayData, result: Analysis) -> None:
-	if replay.initial_age != "dark":
-		return
-	finished = {}
-	for row in result.researches:
-		if row.category == "age" and row.finished_at_ms is not None:
-			finished.setdefault(row.tech_name, []).append(row.finished_at_ms)
-	finished = {name: min(times) for name, times in finished.items()}
-	feudal = finished.get("Feudal Age")
-	castle = finished.get("Castle Age")
-	imperial = finished.get("Imperial Age")
-	if castle is not None and feudal is None:
-		raise AnomalousReplayError(f"slot {replay.target_player.replay_slot} ({replay.target_player.name}): Castle Age completed without Feudal Age completion")
-	if imperial is not None and (castle is None or feudal is None):
-		raise AnomalousReplayError(f"slot {replay.target_player.replay_slot} ({replay.target_player.name}): Imperial Age completed without Castle and Feudal Age completion")
-	if castle is not None and not feudal < castle:
-		raise AnomalousReplayError(f"slot {replay.target_player.replay_slot} ({replay.target_player.name}): Feudal and Castle Age completion times are not chronological")
-	if imperial is not None and (castle is None or not castle < imperial):
-		raise AnomalousReplayError(f"slot {replay.target_player.replay_slot} ({replay.target_player.name}): Castle and Imperial Age completion times are not chronological")
-	if result.apm.apm_median is None:
-		raise AnomalousReplayError(f"slot {replay.target_player.replay_slot} ({replay.target_player.name}): APM median is NULL")
+from aoe2_replay.storage.writer import DEFAULT_DB, MatchDatabase
+from aoe2_replay.replay.loader import UnsupportedReplay, select_player
+from aoe2_replay.replay.models import Analysis, ReplayData
+from aoe2_replay.application.ingestion import AnomalousReplayError, import_replay
 
 
 def elapsed(ms: int | None) -> str:
@@ -88,24 +61,18 @@ def report(replay: ReplayData, result: Analysis, match_id: int, display_name: st
 		print("    Most queued military units:", ", ".join(names) or "none identified")
 
 
-def process_replay_file(
-	rec_path: Path, player_name: str | None, db: MatchDatabase, *, reanalyze=False
-):
-	perspectives = load_replay(rec_path)
-	players = perspectives[0].all_players
-	target = select_player(players, player_name) if player_name is not None else None
-	results = [(r, analyze(r)) for r in perspectives]
-	for replay, result in results:
-		validate_analysis(replay, result)
-	match_id = db.save_participants(results, reanalyze=reanalyze)
-	if match_id is None:
+def process_replay_file(rec_path: Path, player_name: str | None, db: MatchDatabase, *, reanalyze=False):
+	result = import_replay(rec_path, db, player_name=player_name, reanalyze=reanalyze)
+	if result.status == "duplicate":
 		print(f"[SKIP] {rec_path.name} already imported")
 		return
-	names = db.participant_names(match_id)
+	players = result.analyses[0][0].all_players
+	target = select_player(players, player_name) if player_name is not None else None
+	names = db.participant_names(result.match_id)
 	print("Participants:", ", ".join(f"{names[p.replay_slot]} ({p.civ_name})" for p in players))
-	for replay, result in results:
+	for replay, analysis in result.analyses:
 		if target is None or target == replay.target_player:
-			report(replay, result, match_id, names[replay.target_player.replay_slot])
+			report(replay, analysis, result.match_id, names[replay.target_player.replay_slot])
 
 
 def import_path(
@@ -149,7 +116,7 @@ def main():
 	cli.add_argument(
 		"path",
 		nargs="?",
-		default=Path(__file__).resolve().parent / "replays/test_replays",
+		default=Path("replays"),
 		help="Replay file or directory",
 	)
 	selection = cli.add_mutually_exclusive_group()

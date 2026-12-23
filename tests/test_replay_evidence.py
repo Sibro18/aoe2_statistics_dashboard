@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.replay_evidence import export_recording, inventory
+from aoe2_replay.cli.replay_evidence import export_recording, inventory
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / "replays" / "1.aoe2record"
@@ -46,7 +46,7 @@ class EvidenceExportTests(unittest.TestCase):
 			path.write_bytes(b"not a replay")
 			with (
 				patch(
-					"tools.replay_evidence.aoe2rec_py.parse_rec", side_effect=ValueError("invalid")
+					"aoe2_replay.cli.replay_evidence.aoe2rec_py.parse_rec", side_effect=ValueError("invalid")
 				),
 				self.assertRaisesRegex(ValueError, "invalid"),
 			):

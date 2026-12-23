@@ -7,10 +7,11 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from main import AnomalousReplayError, import_path, validate_analysis
-from parser.analyzers import analyze, analyze_apm, farm_timings, repeated
-from parser.database import MatchDatabase
-from parser.loader import (
+from aoe2_replay.cli.main import import_path
+from aoe2_replay.application.ingestion import AnomalousReplayError, validate_analysis
+from aoe2_replay.replay.analyzers import analyze, analyze_apm, farm_timings, repeated
+from aoe2_replay.storage.writer import MatchDatabase
+from aoe2_replay.replay.loader import (
 	UnsupportedReplay,
 	_partition_events,
 	_duel_ratings,
@@ -19,7 +20,7 @@ from parser.loader import (
 	load_replay_for_player,
 	select_player,
 )
-from parser.models import (
+from aoe2_replay.replay.models import (
 	Analysis,
 	Apm,
 	Epoch,
@@ -29,7 +30,7 @@ from parser.models import (
 	ReplayData,
 	Research,
 )
-from parser.research import age_intervals, research_attempts
+from aoe2_replay.replay.research import age_intervals, research_attempts
 
 SAMPLE = Path(__file__).resolve().parents[1] / "replays" / "4.aoe2record"
 
@@ -94,8 +95,8 @@ class AgeSanityTests(unittest.TestCase):
 					"profile_id": 1, "name": "P", "resolved_team_id": 2}],
 				"starting_age_id": 2, "timestamp": 0}}, "operations": [{"PostGame": {"blocks": []}}]}
 			for duration, accepted in ((779999, False), (780000, True)):
-				with patch("parser.loader.aoe2rec_py.parse_rec", return_value={"chapters": [chapter]}), \
-					patch("parser.loader._partition_events", return_value=({1: []}, duration, set())):
+				with patch("aoe2_replay.replay.loader.aoe2rec_py.parse_rec", return_value={"chapters": [chapter]}), \
+					patch("aoe2_replay.replay.loader._partition_events", return_value=({1: []}, duration, set())):
 					if accepted:
 						self.assertEqual(load_replay(path)[0].duration_ms, duration)
 					else:
@@ -116,7 +117,7 @@ class AgeSanityTests(unittest.TestCase):
 			perspectives = [ReplayData("broken", file.name, "2026-01-01", 780000, p, [], all_players=players) for p in players]
 			valid = Analysis(Apm(apm_median=2), researches=[Research(None, 101, "Feudal Age", "age", finished_at_ms=400000), Research(None, 102, "Castle Age", "age", finished_at_ms=700000)])
 			broken = Analysis(Apm(apm_median=2), researches=[Research(None, 102, "Castle Age", "age", finished_at_ms=700000)])
-			with patch("main.load_replay", return_value=perspectives), patch("main.analyze", side_effect=[valid, broken]), redirect_stdout(io.StringIO()):
+			with patch("aoe2_replay.application.ingestion.load_replay", return_value=perspectives), patch("aoe2_replay.application.ingestion.analyze", side_effect=[valid, broken]), redirect_stdout(io.StringIO()):
 				self.assertEqual(import_path(file, None, root / "bad.db"), 0)
 			with MatchDatabase(root / "bad.db").connect() as conn:
 				self.assertEqual(conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0], 0)
@@ -127,7 +128,7 @@ class AgeSanityTests(unittest.TestCase):
 			file.write_bytes(b"mock")
 			perspectives = [ReplayData("unfinished", file.name, "2026-01-01", 780000, p, [], all_players=players) for p in players]
 			unfinished = Analysis(Apm(apm_median=2), researches=[Research(None, 101, "Feudal Age", "age", finished_at_ms=400000), Research(None, 102, "Castle Age", "age", finished_at_ms=700000), Research(None, 103, "Imperial Age", "age")])
-			with patch("main.load_replay", return_value=perspectives), patch("main.analyze", return_value=unfinished), redirect_stdout(io.StringIO()):
+			with patch("aoe2_replay.application.ingestion.load_replay", return_value=perspectives), patch("aoe2_replay.application.ingestion.analyze", return_value=unfinished), redirect_stdout(io.StringIO()):
 				self.assertEqual(import_path(file, None, root / "good.db"), 0)
 			with MatchDatabase(root / "good.db").connect() as conn:
 				self.assertEqual(conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0], 1)
@@ -711,7 +712,7 @@ class IntegrationTests(DatabaseCase):
 		self.path.touch()
 		for chapters in ([{}, {}], [{"zheader": {"replay": {"world_time": 1}}}]):
 			with (
-				patch("parser.loader.aoe2rec_py.parse_rec", return_value={"chapters": chapters}),
+				patch("aoe2_replay.replay.loader.aoe2rec_py.parse_rec", return_value={"chapters": chapters}),
 				self.assertRaises(UnsupportedReplay),
 			):
 				load_replay_for_player(self.path, "A")
@@ -792,7 +793,7 @@ class AccuracyTests(unittest.TestCase):
 	def test_truncated_build_does_not_create_farm(self):
 		import struct
 
-		from parser.binary_decoder import decode_build
+		from aoe2_replay.replay.binary_decoder import decode_build
 
 		for data in (
 			struct.pack("<IffI", 0, 1, 2, 50),
@@ -822,7 +823,7 @@ class AccuracyTests(unittest.TestCase):
 	def test_tactical_payloads(self):
 		import struct
 
-		from parser.binary_decoder import tactical_selection
+		from aoe2_replay.replay.binary_decoder import tactical_selection
 
 		header = bytearray(88)
 		struct.pack_into("<II", header, 0, 2, 1)
@@ -1004,7 +1005,7 @@ class ParticipantTests(DatabaseCase):
 		rec.write_bytes(b"fixture")
 		with (
 			patch(
-				"parser.loader.aoe2rec_py.parse_rec", return_value={"chapters": [chapter]}
+				"aoe2_replay.replay.loader.aoe2rec_py.parse_rec", return_value={"chapters": [chapter]}
 			) as decode,
 			redirect_stdout(io.StringIO()),
 		):
