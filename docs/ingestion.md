@@ -27,27 +27,71 @@ backup into a fresh managed file is future work.
 
 ## World’s Edge collection
 
-The [collector](../src/aoe2_replay/sources/worlds_edge.py) currently runs through
-`aoe2-replay-fetch`. Desktop profile controls are planned.
+The [collector](../src/aoe2_replay/sources/worlds_edge.py) runs through
+`aoe2-replay-fetch` and the desktop **Collect profiles** controls. Enter external
+World’s Edge profile IDs separated by spaces or commas, choose a match mode,
+and set the successful import limit per profile. **Any match** includes unranked
+modes and every player count. The optional **Persistent** mode
+uses AoE2 Companion's paginated match listing and continues across pages until
+the requested number of new imports succeeds or available pages are exhausted.
+It uses the configured request delay (1.5 seconds by default), stops after 50 pages, and stops on a page
+without unseen match IDs. A match with no GUID in listing metadata is imported
+using the shared loader's replay-derived GUID and database duplicate check; no
+independent match-ID-to-GUID comparison is available for those historical
+Companion entries. When an expected GUID is supplied by the official history
+source, the ingestion service still verifies it. Collection runs in a background
+thread and writes through the same ingestion service. Progress reports completed
+profiles and import, skip and failure counts. Cancellation takes effect between
+matches; an active network request or replay import is allowed to finish. Each
+completed import refreshes the database view when that managed library is open.
+Per-match outcomes and history-fetch errors remain visible in the results list.
 
 - Use the external profile ID (`players.aoe_user_id`). The dropdown currently
   stores the local SQLite key `players.id`. A requested profile selects the
   replay perspective for download. The collector saves all human players.
-- Deduplicate positive IDs, load ranked mappings once per batch and process
-  recent history newest first. Defaults are ranked 1v1, up to 50 successful
-  imports per profile and a 1.5-second request delay. “All” currently covers
-  ranked modes. Skip known durations below 780 seconds. Keep the loader's own
-  duration check. Report gaps when history or replay URLs are unavailable.
-- A numeric API match ID locates the download. The replay GUID identifies
-  the game. Preserve the metadata GUID requirement and mismatch rejection.
-  The current fetcher skips any known UUID before download, even for partial
-  rosters. Keep this fast path for normal collection. Repair missing participants
-  via local import. A deliberate remote refetch is a possible extension.
+- Deduplicate positive profile IDs. Defaults are ranked 1v1, up to 50 successful
+  imports per profile and a 1.5-second delay. “All” covers ranked modes. The
+  loader checks in-game replay duration; API wall-clock duration is not used.
+- World's Edge history supplies a replay GUID in match options. Persistent
+  Companion listings do not include one. For those matches, the downloaded
+  recording's GUID is parsed and used for database duplicate detection, while
+  the numeric Companion match ID selects the download. This does not independently
+  prove that the returned recording belongs to that numeric match ID. When a
+  source provides an expected GUID, the shared ingestion service verifies it.
 - The collector retries timeouts, 429 and server errors and reports expired
   404 links separately. It accepts a ZIP containing one recording, gzip or raw
-  bytes and uses temporary files. Before enabling automatic collection, add
-  download and expansion limits, constrain download hosts and prevent
-  overlapping requests for a profile.
+  bytes and uses temporary files. Outcomes are appended to `fetcher.log` beside
+  the selected database; the previous log rotates at about 1 MB. The log records
+  session starts, history counts, summaries, profile and match IDs, outcomes and
+  short reasons. URL text is redacted. A log write warning never changes an
+  import result or hides its callback outcome.
+  `bad_replays.log` remains the separate anomaly log.
+- Normal mode uses World's Edge recent history. Both normal and persistent mode
+  fall back to another listed participant's replay POV only after HTTP 404.
+  Other download failures stop POV fallback. Persistent mode uses Companion
+  pagination (`page`/`per_page`).
+  Companion match listing and replay availability are separate. The fetched
+  response is bounded at 100 MiB, expanded recordings are bounded at 100 MiB,
+  and pagination stops after 50 pages or a repeated/empty page.
+- A selected 1v1 run also filters team games and unranked match types. Choose
+  **All ranked** to include all ranked modes. The fetcher does not reject games
+  from API wall-clock timestamps: those can include pauses and loading and are
+  not comparable to the loader's 13-minute in-game replay check. The replay
+  loader decides whether a downloaded recording is long enough. The per-profile
+  limit counts successful imports, so skips do not use it. Automatic collection
+  still needs host restrictions and protection against overlapping profile runs.
+
+## Replay language coverage
+
+Age-up chat extraction currently recognizes English and Russian notifications,
+plus Simplified Chinese messages observed in local recordings. Recordings
+529902701 and 529905152 contain `升级至封建时代。`, `升级至城堡时代。`, and
+`升级至帝王时代。` notifications; the parser maps these to Feudal, Castle,
+and Imperial respectively. Taiwanese
+Traditional Chinese, Japanese, and Brazilian Portuguese notifications have not
+been verified against recordings and are not claimed as supported. Unknown
+messages do not create age events; replay tech research evidence remains
+available to the analyzers.
 
 ## Planned live features
 

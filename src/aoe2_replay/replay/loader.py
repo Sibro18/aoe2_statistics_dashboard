@@ -19,10 +19,12 @@ class UnsupportedReplay(ValueError):
 AGE_LABELS = {
 	"Feudal": "feudal", "Castle": "castle", "Imperial": "imperial",
 	"Феодальная": "feudal", "Замковая": "castle", "Имперская": "imperial",
+	"封建": "feudal", "城堡": "castle", "帝王": "imperial",
 }
 AGE_MESSAGE = re.compile(
 	r"(?:<player_id,(\d+),\d+> advanced to the (Feudal|Castle|Imperial) Age\.|"
-	r"Игрок <player_id,(\d+),\d+> перешел в новую эпоху: (Феодальная|Замковая|Имперская) эпоха\.)"
+	r"Игрок <player_id,(\d+),\d+> перешел в новую эпоху: (Феодальная|Замковая|Имперская) эпоха\.|"
+	r"<player_id,(\d+),\d+>升级至(封建|城堡|帝王)时代。)"
 )
 
 
@@ -55,8 +57,8 @@ def _partition_events(ops, slots, initial_age=None):
 				continue
 			match = AGE_MESSAGE.fullmatch(str(chat.get("message")))
 			if match:
-				player_id = int(match[1] or match[3])
-				age_label = match[2] or match[4]
+				player_id = int(match[1] or match[3] or match[5])
+				age_label = match[2] or match[4] or match[6]
 				if player_id != chat["player"] or (initial_age == "dark" and clock < 60_000):
 					continue
 				events[chat["player"]].append(

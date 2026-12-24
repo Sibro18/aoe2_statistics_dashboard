@@ -1,7 +1,7 @@
 # AoE2 replay application
 
-Start unified work from this repository root. Read [the documentation index](docs/README.md)
-and [architecture and roadmap](docs/architecture.md). Implement features in
+Start unified work from this repository root. Read [the project snapshot](docs/PROJECT_SNAPSHOT.md),
+[the documentation index](docs/README.md) and [architecture and roadmap](docs/architecture.md). Implement features in
 `src/aoe2_replay/` with tests in `tests/`. Use the root virtual environment.
 
 ## Team workflow
@@ -16,9 +16,10 @@ and [architecture and roadmap](docs/architecture.md). Implement features in
 - The lead verifies the result, checks both sides of integration changes and
   reports tests, skips and remaining risks. Never claim a model or test ran
   without evidence. If a custom role is unavailable, state the limitation.
-- Check `git status --short`. If the standalone checkouts are present, also check
-  `git -C aoe2_replay_parser status --short` and
-  `git -C aoe2_replay_dashboard status --short`. Preserve existing changes.
+- Check `git status --short`. The standalone checkouts are archived under
+  `old_project/`; if present, also check
+  `git -C old_project/aoe2_replay_parser status --short` and
+  `git -C old_project/aoe2_replay_dashboard status --short`. Preserve existing changes.
   Leave those checkouts alone for unified work. For a standalone task read the
   corresponding checkout's AGENTS.md and follow its local role and rules.
   Keep shared orchestration outside the widgets.
@@ -54,8 +55,8 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests
 For comparison during migration, run both standalone suites when present.
 
 ```bash
-(cd aoe2_replay_parser && .venv/bin/python -m unittest discover -s tests)
-(cd aoe2_replay_dashboard && QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests)
+(cd old_project/aoe2_replay_parser && .venv/bin/python -m unittest discover -s tests)
+(cd old_project/aoe2_replay_dashboard && QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests)
 ```
 
 Use temporary SQLite files and mocked HTTP. For integration work, exercise the

@@ -63,6 +63,24 @@ class AgeSanityTests(unittest.TestCase):
 			streams, _, _ = _partition_events(ops, {1}, age)
 			self.assertEqual([e.time_ms for e in streams[1]], expected)
 
+	def test_observed_simplified_chinese_age_messages(self):
+		ops = [{"Sync": {"time_increment": 60000}}]
+		for age in ("封建", "城堡", "帝王"):
+			ops.append({"Chat": {"text": json.dumps({"player": 2,
+				"message": f"<player_id,2,0>升级至{age}时代。"}, ensure_ascii=False)}})
+			ops.append({"Sync": {"time_increment": 60000}})
+		ops.append({"PostGame": {"blocks": []}})
+		streams, _, _ = _partition_events(ops, {2}, "dark")
+		self.assertEqual([e.payload["age"] for e in streams[2]], ["feudal", "castle", "imperial"])
+
+	def test_chinese_age_message_with_mismatched_player_is_ignored(self):
+		ops = [{"Sync": {"time_increment": 60000}},
+			{"Chat": {"text": '{"player":1,"message":"<player_id,2,0>升级至封建时代。"}' }},
+			{"PostGame": {"blocks": []}}]
+		streams, _, _ = _partition_events(ops, {1, 2}, "dark")
+		self.assertEqual(streams[1], [])
+		self.assertEqual(streams[2], [])
+
 	def test_slot_mismatch_is_ignored(self):
 		ops = [{"Sync": {"time_increment": 60000}},
 			{"Chat": {"text": '{"player":1,"message":"<player_id,2,0> advanced to the Feudal Age."}'}},

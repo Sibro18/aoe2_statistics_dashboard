@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QLineEdit,
     QSpinBox,
     QStackedWidget,
     QVBoxLayout,
@@ -27,6 +28,7 @@ from aoe2_replay.analytics.analytics import format_time
 from aoe2_replay.desktop.apm_view import ApmView
 from aoe2_replay.desktop.farms_view import FarmsView
 from aoe2_replay.desktop.import_queue import ImportQueue
+from aoe2_replay.desktop.profile_collection import ProfileCollector
 from aoe2_replay.desktop.jobs import JobRunner, match_from_dict
 from aoe2_replay.desktop.research_view import ResearchView
 from aoe2_replay.storage.reader import Filters
@@ -39,6 +41,7 @@ class MainWindow(QMainWindow):
         self.managed_session = managed
         self.pending_managed = managed
         self.import_refresh_dirty = False
+        self.profile_refresh_dirty = False
         self.path = Path(path).expanduser().resolve()
         self.managed_path = Path(DEFAULT_DB).expanduser().resolve()
         self.pending_path = None
@@ -46,6 +49,10 @@ class MainWindow(QMainWindow):
         self.import_queue = ImportQueue(self.managed_path, self)
         self.import_queue.item_done.connect(self.import_item_done)
         self.import_queue.batch_done.connect(self.import_finished)
+        self.profile_collector = ProfileCollector(self)
+        self.profile_collector.progress.connect(self.profile_progress)
+        self.profile_collector.finished.connect(self.profile_finished)
+        self.profile_collector.committed.connect(self.profile_committed)
         self.refresh_player_id = None
         self.import_history = []
         self.jobs = JobRunner(self)
@@ -88,6 +95,30 @@ class MainWindow(QMainWindow):
         import_row.addWidget(self.cancel_import_button)
         self.cancel_import_button.clicked.connect(self.cancel_pending_imports)
         self.cancel_import_button.setEnabled(False)
+        self.profile_ids = QLineEdit()
+        self.profile_ids.setPlaceholderText("World’s Edge profile IDs, comma or space separated")
+        import_row.addWidget(self.profile_ids, 1)
+        self.profile_mode = QComboBox()
+        self.profile_mode.addItem("1v1", "1v1")
+        self.profile_mode.addItem("Team", "team")
+        self.profile_mode.addItem("All ranked", "all")
+        self.profile_mode.addItem("Any match", "any")
+        import_row.addWidget(self.profile_mode)
+        self.profile_limit = QSpinBox()
+        self.profile_limit.setRange(1, 500)
+        self.profile_limit.setValue(50)
+        import_row.addWidget(self.profile_limit)
+        self.profile_persistent = QCheckBox("Persistent")
+        self.profile_persistent.setToolTip("Continue through paginated Companion history until this many new imports are saved or available history ends.")
+        import_row.addWidget(self.profile_persistent)
+        self.profile_button = QPushButton("Collect profiles")
+        self.profile_button.setEnabled(managed)
+        import_row.addWidget(self.profile_button)
+        self.profile_button.clicked.connect(self.collect_profiles)
+        self.profile_cancel_button = QPushButton("Cancel collection")
+        import_row.addWidget(self.profile_cancel_button)
+        self.profile_cancel_button.clicked.connect(self.profile_collector.cancel)
+        self.profile_cancel_button.setEnabled(False)
         self.import_results = QComboBox()
         self.import_results.setMinimumContentsLength(32)
         self.import_results.setSizeAdjustPolicy(
@@ -154,6 +185,7 @@ class MainWindow(QMainWindow):
         self.count = QLabel("Filtered matches: 0 / 0")
         controls.addWidget(self.count, 1, 8, 1, 2)
         self.status = QLabel("")
+        self.profile_collector.detail.connect(self.profile_detail)
         controls.addWidget(self.status, 3, 0, 1, 12)
         reset = QPushButton("Reset Filters")
         controls.addWidget(reset, 1, 10, 1, 1)
@@ -258,6 +290,59 @@ class MainWindow(QMainWindow):
     def cancel_pending_imports(self):
         self.import_queue.cancel_pending()
         self.status.setText("Cancelled recordings waiting in the import queue.")
+
+    def collect_profiles(self):
+        if not self.managed_session or self.pending_path is not None:
+            self.status.setText("Switch to the managed library before collecting profiles.")
+            return
+        try:
+            self.profile_collector.start(self.path, self.profile_ids.text().replace(",", " ").split(),
+                                         mode=self.profile_mode.currentData(),
+                                         limit=self.profile_limit.value(),
+                                         persistent=self.profile_persistent.isChecked())
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        self.profile_button.setEnabled(False)
+        self.profile_cancel_button.setEnabled(True)
+        self.status.setText("Collecting profile match history…")
+
+    def profile_progress(self, current, total, imported, skipped, errors):
+        self.status.setText(f"Profile {current}/{total}: {imported} imported, {skipped} skipped, {errors} failures")
+
+    def profile_detail(self, detail):
+        self.import_results.addItem(detail)
+        self.import_results.setCurrentIndex(self.import_results.count() - 1)
+
+    def profile_committed(self, database):
+        if Path(database) == self.path and self.managed_session:
+            self.profile_refresh_dirty = True
+            self.refresh_profile_commits()
+
+    def refresh_profile_commits(self):
+        if self.profile_refresh_dirty and self.managed_session and self.pending_path is None:
+            self.profile_refresh_dirty = False
+            self.open_db(self.path)
+
+    def profile_finished(self, database, totals):
+        self.profile_button.setEnabled(self.managed_session and self.pending_path is None)
+        self.profile_cancel_button.setEnabled(False)
+        if Path(database) == self.path and totals["imported"] and self.pending_path is None:
+            self.open_db(self.path)
+        reasons = {"history_exhausted": "available history ended",
+                   "no_progress_page": "a page had no new match IDs",
+                   "page_bound": "the 50 page safety limit was reached",
+                   "page_error": "a history page request failed"}
+        reason_text = "; ".join(
+            f"profile {pid}: {reasons.get(reason, reason)}"
+            for pid, reason in totals.get("stop_reasons", [])
+            if reason not in {"target_met", "cancelled"}
+        )
+        self.status.setText(f"Profile collection {'cancelled; ' if totals['cancelled'] else ''}finished: "
+                            f"{totals['imported']} imported, {totals['skipped']} skipped, {totals['errors']} failures"
+                            + (f", {totals.get('shortfall', 0)} short of target" if totals.get("shortfall") else "")
+                            + (f" — {reason_text}" if reason_text else "")
+                            + (f" — {totals['failure']}" if totals.get("failure") else ""))
 
     def log_import(self, filename, result):
         self.import_history.append((filename, result))
@@ -472,6 +557,7 @@ class MainWindow(QMainWindow):
                 "Drop .aoe2record files here" if self.managed_session else "Read-only database"
             )
             self.managed_button.setEnabled(not self.managed_session)
+            self.profile_button.setEnabled(self.managed_session and not self.profile_collector.running)
             self.import_button.setEnabled(self.managed_session and not self.import_queue.active)
             self.player_rows = result
             self.player.blockSignals(True)
@@ -503,6 +589,8 @@ class MainWindow(QMainWindow):
             self.player.blockSignals(False)
             self.refresh_player_id = None
             self.player_changed()
+            if self.profile_refresh_dirty:
+                QTimer.singleShot(0, self.refresh_profile_commits)
             return
         if self.current_operation == "options":
             self.populate(self.map, "All Maps", result["maps"])
@@ -640,6 +728,7 @@ class MainWindow(QMainWindow):
         self.jobs.submit(self.path, operation, {"kind": kind, **payload}, channel=channel)
 
     def closeEvent(self, event):
+        self.profile_collector.close()
         self.import_queue.close()
         self.jobs.close()
         self.pending_jobs.clear()

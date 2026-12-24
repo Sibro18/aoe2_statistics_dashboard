@@ -1,9 +1,12 @@
 import base64
+import contextlib
+import gzip
 import io
 import json
 import tempfile
 import unittest
 import urllib.error
+import urllib.parse
 import zipfile
 import zlib
 from pathlib import Path
@@ -63,11 +66,180 @@ class FetchReplayTests(unittest.TestCase):
 		with self.assertRaisesRegex(ValueError, "positive"):
 			fetch_replays.parse_ids(["0"])
 
+	def test_companion_persistent_paginates_until_target_imports(self):
+		def match(mid):
+			return {"matchId": mid, "internalLeaderboardId": 6,
+					"teams": [{"players": [{"profileId": 12}]}, {"players": [{"profileId": 13}]}]}
+		calls = []
+		def opener(req, timeout=30):
+			calls.append(req.full_url)
+			if "data.aoe2companion.com" not in req.full_url:
+				return response(archive_bytes())
+			page = int(urllib.parse.parse_qs(urllib.parse.urlparse(req.full_url).query)["page"][0])
+			items = [match(page * 100 + i) for i in range(50)] if page == 1 else [match(201), match(202)]
+			return response(json.dumps({"matches": items, "page": page, "perPage": 50}).encode())
+		with patch.object(fetch_replays, "import_record", side_effect=[False] * 50 + [True, True]):
+			stats = fetch_replays.fetch_for_player(12, self.db, limit=2, persistent=True,
+				mode="1v1", delay=0, opener=opener, sleeper=lambda _: None, ranked_match_types={6})
+		self.assertEqual(stats["imported"], 2)
+		self.assertEqual(sum("data.aoe2companion.com" in url for url in calls), 2)
+
+	def test_companion_metadata_has_no_guid_and_pov_falls_back_on_404(self):
+		item = {"matchId": 444, "internalLeaderboardId": 6, "teams": [
+			{"players": [{"profileId": 12}]}, {"players": [{"profileId": 13}]}
+		]}
+		match = {"id": 444, "matchtype_id": 6, "companion": item,
+			 "matchhistoryreportresults": [*item["teams"][0]["players"], *item["teams"][1]["players"]]}
+		self.assertIsNone(fetch_replays.match_uuid_metadata(match))
+		calls = []
+		def opener(req, timeout=30):
+			calls.append(req.full_url)
+			if "profileId=12" in req.full_url:
+				raise urllib.error.HTTPError(req.full_url, 404, "expired", {}, None)
+			return response(archive_bytes())
+		with patch.object(fetch_replays, "companion_matches", return_value=iter([match])), \
+			patch.object(fetch_replays, "import_record", return_value=True):
+			stats = fetch_replays.fetch_for_player(12, self.db, limit=1, persistent=True,
+				mode="1v1", delay=0, opener=opener, sleeper=lambda _: None, ranked_match_types={6})
+		self.assertEqual(stats["imported"], 1)
+		self.assertEqual(len(calls), 2)
+		self.assertIn("profileId=13", calls[-1])
+
+	def test_companion_any_mode_accepts_unranked_or_unmapped_type(self):
+		item = {"matchId": 445, "internalLeaderboardId": 999, "teams": [
+			{"players": [{"profileId": 12}]}, {"players": [{"profileId": 13}]},
+			{"players": [{"profileId": 14}]},
+		]}
+		calls = []
+		def opener(req, timeout=30):
+			calls.append(req.full_url)
+			if "data.aoe2companion.com" in req.full_url:
+				return response(json.dumps({"matches": [item]}).encode())
+			raise urllib.error.HTTPError(req.full_url, 404, "expired", {}, None)
+		with patch.object(fetch_replays, "import_record", return_value=False):
+			stats = fetch_replays.fetch_for_player(12, self.db, mode="any", persistent=True,
+				limit=1, delay=0, opener=opener, sleeper=lambda _: None, ranked_match_types=set())
+		self.assertEqual(stats["errors"], 1)
+		self.assertEqual(sum("profileId=" in url for url in calls), 3)
+
+	def test_normal_fallback_preserves_expected_guid_and_non_404_stops(self):
+		match = api_match()
+		calls = []
+		def opener(req, timeout=30):
+			calls.append(req.full_url)
+			if "getRecentMatchHistory" in req.full_url:
+				return response(json.dumps({"matchHistoryStats": [match]}).encode())
+			raise urllib.error.HTTPError(req.full_url, 503, "down", {}, None)
+		with patch.object(fetch_replays, "import_record") as imported:
+			stats = fetch_replays.fetch_for_player(12, self.db, mode="1v1", delay=0, opener=opener,
+				sleeper=lambda _: None, ranked_match_types={6})
+		self.assertEqual(stats["errors"], 1)
+		self.assertTrue(all("profileId=12" in url for url in calls if "profileId=" in url))
+		imported.assert_not_called()
+
+		calls.clear()
+		def fallback_opener(req, timeout=30):
+			calls.append(req.full_url)
+			if "getRecentMatchHistory" in req.full_url:
+				return response(json.dumps({"matchHistoryStats": [match]}).encode())
+			if "profileId=12" in req.full_url:
+				raise urllib.error.HTTPError(req.full_url, 404, "expired", {}, None)
+			return response(archive_bytes())
+		with patch.object(fetch_replays, "import_record", return_value=True) as imported:
+			stats = fetch_replays.fetch_for_player(12, self.db, mode="1v1", delay=0,
+				opener=fallback_opener, sleeper=lambda _: None, ranked_match_types={6})
+		self.assertEqual(stats["imported"], 1)
+		self.assertEqual(imported.call_args.kwargs["expected_uuid"], fetch_replays.match_uuid_metadata(match))
+
+	def test_persistent_page_failure_preserves_prior_import_count(self):
+		item = {"matchId": 700, "internalLeaderboardId": 6,
+				"teams": [{"players": [{"profileId": 12}]}, {"players": [{"profileId": 13}]}]}
+		calls = []
+		def opener(req, timeout=30):
+			calls.append(req.full_url)
+			if "data.aoe2companion.com" in req.full_url:
+				if "page=1" in req.full_url:
+					items = [item] + [{"matchId": 700 + n, "internalLeaderboardId": 99} for n in range(49)]
+					return response(json.dumps({"matches": items}).encode())
+				raise urllib.error.HTTPError(req.full_url, 503, "down", {}, None)
+			return response(archive_bytes())
+		with patch.object(fetch_replays, "import_record", return_value=True):
+			stats = fetch_replays.fetch_for_player(12, self.db, limit=2, persistent=True,
+				mode="1v1", delay=0, opener=opener, sleeper=lambda _: None, ranked_match_types={6})
+		self.assertEqual(stats["imported"], 1)
+		self.assertEqual(stats["errors"], 1)
+		self.assertEqual(stats["stop_reason"], "page_error")
+		self.assertEqual(stats["shortfall"], 1)
+
+	def test_companion_checks_cancel_while_filtering_page(self):
+		items = [{"matchId": n, "internalLeaderboardId": 99, "teams": []} for n in range(50)]
+		calls = []
+		def opener(req, timeout=30):
+			calls.append(req.full_url)
+			return response(json.dumps({"matches": items}).encode())
+		checks = iter([True, True, False])
+		control = {}
+		matches = fetch_replays.companion_matches(12, mode="1v1", ranked_match_types={6},
+			delay=0, opener=opener, sleeper=lambda _: None,
+			should_continue=lambda: next(checks), control=control)
+		self.assertEqual(list(matches), [])
+		self.assertEqual(control["stop_reason"], "cancelled")
+		self.assertEqual(len(calls), 1)
+
+	def test_cancel_after_companion_yield_is_not_reported_as_exhaustion(self):
+		item = {"id": 800, "matchtype_id": 6,
+				"matchhistoryreportresults": [{"profile_id": 12}, {"profile_id": 13}],
+				"companion": {"matchId": 800, "teams": []}}
+		checks = iter([True, False])
+		def yielded_after_check(*args, **kwargs):
+			kwargs["should_continue"]()
+			yield item
+		with patch.object(fetch_replays, "companion_matches", side_effect=yielded_after_check):
+			stats = fetch_replays.fetch_for_player(12, self.db, persistent=True, limit=1,
+				mode="1v1", delay=0, should_continue=lambda: next(checks), ranked_match_types={6})
+		self.assertEqual(stats["stop_reason"], "cancelled")
+		self.assertEqual(stats["shortfall"], 0)
+
+	def test_persistent_companion_import_uses_schema_writer(self):
+		guid = str(uuid4())
+		item = {"matchId": 888, "internalLeaderboardId": 6,
+				"teams": [{"players": [{"profileId": 12}]}, {"players": [{"profileId": 13}]}]}
+		match = {"id": 888, "matchtype_id": 6, "companion": item,
+			 "matchhistoryreportresults": [*item["teams"][0]["players"], *item["teams"][1]["players"]]}
+		players = [PlayerInfo("P12", 1, 1, "Britons", aoe_user_id=12),
+			   PlayerInfo("P13", 2, 1, "Franks", aoe_user_id=13)]
+		perspectives = [ReplayData(guid, "temp.aoe2record", "2026-01-01", 900000, player, [],
+			all_players=players, initial_age="feudal") for player in players]
+		with patch.object(fetch_replays, "companion_matches", return_value=iter([match])), \
+			patch("aoe2_replay.application.ingestion.load_replay", return_value=perspectives), \
+			patch("aoe2_replay.application.ingestion.analyze", return_value=Analysis(Apm(apm_median=3))):
+			stats = fetch_replays.fetch_for_player(12, self.db, persistent=True, limit=1,
+				mode="1v1", delay=0, opener=lambda *args, **kwargs: response(archive_bytes()),
+				sleeper=lambda _: None, ranked_match_types={6})
+		self.assertEqual(stats["imported"], 1)
+		with self.db.connect() as conn:
+			self.assertEqual(conn.execute("SELECT COUNT(*) FROM match_players").fetchone()[0], 2)
+
 	def test_cli_processes_multiple_ids(self):
 		with patch.object(fetch_replays, "get_ranked_match_types", return_value={6}), \
 			patch.object(fetch_replays, "fetch_for_player", return_value={"imported": 1, "skipped": 0, "errors": 0}) as fetch:
 			self.assertEqual(fetch_replays.main(["--ids", "10", "20", "--db", str(self.db_path), "--delay", "0"]), 0)
 		self.assertEqual([call.args[0] for call in fetch.call_args_list], [10, 20])
+
+	def test_cli_persistent_flag_reaches_each_profile(self):
+		output = io.StringIO()
+		with patch.object(fetch_replays, "get_ranked_match_types", return_value={6}), \
+			patch.object(fetch_replays, "fetch_for_player", return_value={"imported": 0, "skipped": 0, "errors": 0, "shortfall": 2, "stop_reason": "history_exhausted"}) as fetch, \
+			contextlib.redirect_stdout(output):
+			fetch_replays.main(["--ids", "10", "20", "--persistent", "--db", str(self.db_path), "--delay", "0"])
+		self.assertTrue(all(call.kwargs["persistent"] for call in fetch.call_args_list))
+		self.assertIn("Profile 10: available history ended; 2 short of target", output.getvalue())
+
+	def test_cli_any_skips_ranked_metadata(self):
+		with patch.object(fetch_replays, "get_ranked_match_types", side_effect=AssertionError("unneeded")), \
+			patch.object(fetch_replays, "fetch_for_player", return_value={"imported": 0, "skipped": 0, "errors": 0}) as fetch:
+			self.assertEqual(fetch_replays.main(["--ids", "10", "--mode", "any", "--db", str(self.db_path), "--delay", "0"]), 0)
+		self.assertEqual(fetch.call_args.kwargs["mode"], "any")
 
 	def test_options_uuid_matches_replay_guid_and_numeric_id_is_not_uuid(self):
 		guid = "4a68cf90-7d3f-4057-b9fe-65aead21d453"
@@ -87,7 +259,7 @@ class FetchReplayTests(unittest.TestCase):
 		with self.db.connect() as conn:
 			self.assertEqual(conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0], 0)
 
-	def test_short_and_existing_uuid_skip_before_replay_download(self):
+	def test_short_wall_duration_is_downloaded_and_existing_uuid_is_skipped(self):
 		short = api_match(match_id=1, seconds=779, guid=str(uuid4()))
 		existing_uuid = str(uuid4())
 		with self.db.connect() as conn:
@@ -99,12 +271,15 @@ class FetchReplayTests(unittest.TestCase):
 		calls = []
 		def opener(req, timeout=30):
 			calls.append(req.full_url)
-			return response(json.dumps({"result": {"code": 0}, "matchHistoryStats": [short, existing]}).encode())
-		stats = fetch_replays.fetch_for_player(
-			12, self.db, delay=0, opener=opener, sleeper=lambda _: None, ranked_match_types={6}
-		)
+			if "getRecentMatchHistory" in req.full_url:
+				return response(json.dumps({"result": {"code": 0}, "matchHistoryStats": [short, existing]}).encode())
+			return response(b"replay archive")
+		with patch.object(fetch_replays, "import_record", side_effect=fetch_replays.UnsupportedReplay("Match shorter than 13 minutes")):
+			stats = fetch_replays.fetch_for_player(
+				12, self.db, delay=0, opener=opener, sleeper=lambda _: None, ranked_match_types={6}
+			)
 		self.assertEqual(stats, {"imported": 0, "skipped": 2, "errors": 0})
-		self.assertEqual(len(calls), 1)
+		self.assertEqual(len(calls), 2)
 
 	def test_download_zip_pipeline_saves_all_players_and_cleans_temp(self):
 		guid = str(uuid4())
@@ -166,6 +341,52 @@ class FetchReplayTests(unittest.TestCase):
 		self.assertEqual(stats, {"imported": 0, "skipped": 1, "errors": 0})
 		self.assertIn("broken chain", (self.db_path.parent / "bad_replays.log").read_text())
 
+	def test_fetch_outcomes_have_separate_bounded_log(self):
+		match = api_match(match_id=88, seconds=779, guid=str(uuid4()))
+		def opener(req, timeout=30):
+			return response(json.dumps({"matchHistoryStats": [match]}).encode())
+		with patch.object(fetch_replays, "import_record", side_effect=fetch_replays.UnsupportedReplay("Match shorter than 13 minutes")):
+			stats = fetch_replays.fetch_for_player(
+				12, self.db, delay=0, opener=opener, sleeper=lambda _: None, ranked_match_types={6}
+			)
+		log = (self.db_path.parent / "fetcher.log").read_text(encoding="utf-8")
+		self.assertEqual(stats["skipped"], 1)
+		self.assertIn("profile=12 match 88 skipped", log)
+		self.assertIn("replay rejected: Match shorter than 13 minutes", log)
+
+	def test_log_failure_does_not_change_success_or_suppress_callback(self):
+		match = api_match(guid=str(uuid4()))
+		def opener(req, timeout=30):
+			if "getRecentMatchHistory" in req.full_url:
+				return response(json.dumps({"matchHistoryStats": [match]}).encode())
+			return response(archive_bytes())
+		players = [PlayerInfo("P12", 1, 1, "Britons", aoe_user_id=12)]
+		perspectives = [ReplayData(fetch_replays.match_uuid_metadata(match), "temp.aoe2record", "2026-01-01", 900000, players[0], [], all_players=players, initial_age="feudal")]
+		outcomes = []
+		with patch("aoe2_replay.application.ingestion.load_replay", return_value=perspectives), \
+			patch("aoe2_replay.application.ingestion.analyze", return_value=Analysis(Apm(apm_median=3))), \
+			patch.object(fetch_replays, "log_fetch_result", side_effect=OSError("disk full")):
+			stats = fetch_replays.fetch_for_player(12, self.db, delay=0, opener=opener,
+				sleeper=lambda _: None, ranked_match_types={6}, on_result=lambda *args: outcomes.append(args))
+		self.assertEqual(stats["imported"], 1)
+		self.assertEqual(outcomes[-1][2], "imported")
+
+	def test_fetch_log_redacts_urls_and_rotates(self):
+		fetch_replays.log_fetch_result(self.db_path, 12, "match 1", "error",
+			"HTTP error at https://example.invalid/path?secret=token")
+		path = self.db_path.parent / "fetcher.log"
+		self.assertIn("<url-redacted>", path.read_text())
+		self.assertNotIn("secret=token", path.read_text())
+		path.write_text("x" * 1_000_001, encoding="utf-8")
+		fetch_replays.log_fetch_event(self.db_path, "session-summary")
+		self.assertTrue(path.with_suffix(".log.1").exists())
+		self.assertIn("session-summary", path.read_text())
+
+	def test_gzip_expansion_is_bounded(self):
+		with patch.object(fetch_replays, "MAX_RESPONSE_BYTES", 64):
+			with self.assertRaisesRegex(ValueError, "expanded replay exceeds"):
+				fetch_replays.extract_record(gzip.compress(b"x" * 65), self.root, "large")
+
 	def test_rate_limit_retries_exponentially(self):
 		attempts, sleeps = [], []
 		def opener(req, timeout=30):
@@ -192,6 +413,43 @@ class FetchReplayTests(unittest.TestCase):
 		stats = fetch_replays.fetch_for_player(12, self.db, mode="1v1", delay=0, opener=opener, sleeper=lambda _: None, ranked_match_types={6})
 		self.assertEqual(stats["skipped"], 1)
 		self.assertEqual(len(calls), 1)
+
+	def test_any_mode_keeps_unranked_and_any_player_count(self):
+		match = api_match(matchtype_id=0)
+		match["matchhistoryreportresults"].extend([{"profile_id": 14}, {"profile_id": 15}])
+		def opener(req, timeout=30):
+			if "getRecentMatchHistory" in req.full_url:
+				return response(json.dumps({"matchHistoryStats": [match]}).encode())
+			return response(archive_bytes())
+		with patch.object(fetch_replays, "import_record", return_value=True) as imported:
+			stats = fetch_replays.fetch_for_player(12, self.db, mode="any", delay=0, opener=opener,
+				sleeper=lambda _: None, ranked_match_types={6})
+		self.assertEqual(stats["imported"], 1)
+		imported.assert_called_once()
+
+	def test_any_mode_does_not_fetch_ranked_metadata(self):
+		with patch.object(fetch_replays, "get_ranked_match_types", side_effect=AssertionError("unneeded")):
+			stats = fetch_replays.fetch_for_player(12, self.db, mode="any", delay=0,
+				opener=lambda req, timeout=30: response(json.dumps({"matchHistoryStats": []}).encode()))
+		self.assertEqual(stats["imported"], 0)
+		self.assertEqual(stats["errors"], 0)
+
+	def test_normal_mode_falls_back_to_other_pov_only_after_404(self):
+		match = api_match()
+		calls = []
+		def opener(req, timeout=30):
+			calls.append(req.full_url)
+			if "getRecentMatchHistory" in req.full_url:
+				return response(json.dumps({"matchHistoryStats": [match]}).encode())
+			if "profileId=12" in req.full_url:
+				raise urllib.error.HTTPError(req.full_url, 404, "expired", {}, None)
+			return response(archive_bytes())
+		with patch.object(fetch_replays, "import_record", return_value=True) as imported:
+			stats = fetch_replays.fetch_for_player(12, self.db, mode="1v1", delay=0, opener=opener,
+				sleeper=lambda _: None, ranked_match_types={6})
+		self.assertEqual(stats["imported"], 1)
+		self.assertTrue(any("profileId=13" in url for url in calls))
+		imported.assert_called_once()
 
 
 if __name__ == "__main__":

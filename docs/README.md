@@ -5,6 +5,7 @@ The desktop and CLI share one Python package and one schema.
 
 | Question | Where to look |
 | --- | --- |
+| What should a new chat know about the project? | [Project snapshot and next stages](PROJECT_SNAPSHOT.md) |
 | How are games decoded and estimates interpreted? | [Parser and validation](parser/README.md) |
 | How do filters, player perspectives and charts work? | [Dashboard guide](dashboard/README.md) |
 | How do the modules fit together? | [Architecture and roadmap](architecture.md) |
