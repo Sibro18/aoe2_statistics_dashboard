@@ -69,9 +69,86 @@ class Database:
         self.conn.close()
 
     def players(self):
-        return list(self._stream(self.conn.execute('''SELECT p.id, p.current_name, count(mp.id) AS games
+        has_external = any(row['name']=='aoe_user_id' for row in self.conn.execute('PRAGMA table_info(players)'))
+        external = 'p.aoe_user_id' if has_external else 'NULL AS aoe_user_id'
+        return list(self._stream(self.conn.execute(f'''SELECT p.id, {external}, p.current_name, count(mp.id) AS games
             FROM players p JOIN match_players mp ON mp.player_id=p.id
             GROUP BY p.id ORDER BY games DESC, p.current_name COLLATE NOCASE''')))
+
+    def game_summary_rows(self, match_id):
+        """Return the complete match roster and metric rows through read-only queries."""
+        rows = list(self._stream(self.conn.execute('''SELECT mp.id AS mpid, mp.player_number,
+            p.aoe_user_id,p.current_name,c.civ_name,mp.elo_start,mp.winner,mp.team_id,m.is_rated
+            FROM match_players mp JOIN players p ON p.id=mp.player_id
+            JOIN matches m ON m.id=mp.match_id LEFT JOIN civs c ON c.id=mp.civ_id
+            WHERE mp.match_id=? ORDER BY mp.player_number''', (match_id,))))
+        if not rows:
+            return None
+        roster=[]
+        for row in rows:
+            mpid=row['mpid']
+            roster.append({**dict(row),
+                'farms':[dict(x) for x in self.conn.execute('SELECT farm_no,issued_at_ms FROM farm_timings WHERE match_player_id=? ORDER BY farm_no',(mpid,))],
+                'apm':dict(self.conn.execute('SELECT apm_min,apm_median,apm_max,eapm_min,eapm_median,eapm_max,apm_efficiency FROM apm WHERE match_player_id=?',(mpid,)).fetchone() or {}),
+                'researches':[dict(x) for x in self.conn.execute('SELECT tech_id,tech_name,category,clicked_at_ms,finished_at_ms FROM researches WHERE match_player_id=? ORDER BY tech_name,clicked_at_ms',(mpid,))],
+                'units':[dict(x) for x in self.conn.execute('SELECT epoch_name,rank,unit_name FROM epoch_top_units WHERE match_player_id=? ORDER BY epoch_name,rank',(mpid,))]})
+        # Library-wide benchmark player-games, queried in each selected player's
+        # inclusive ±300 Elo bracket. Research rows are left as events here and
+        # reduced to a per-game median by the pure analytics layer.
+        for player in roster:
+            elo=player['elo_start']
+            player['benchmarks']={'researches':[],'farms':[],'apm':[]}
+            if elo is None or not player['is_rated']: continue
+            lo,hi=elo-300,elo+300
+            player['benchmarks']['researches']=[dict(x) for x in self.conn.execute('''SELECT r.match_player_id,r.tech_id,r.tech_name,r.category,r.clicked_at_ms,r.finished_at_ms
+                FROM researches r JOIN match_players mp ON mp.id=r.match_player_id
+                JOIN matches m ON m.id=mp.match_id
+                WHERE m.is_rated=1 AND mp.elo_start BETWEEN ? AND ?''',(lo,hi))]
+            player['benchmarks']['farms']=[dict(x) for x in self.conn.execute('''SELECT f.match_player_id,f.farm_no,f.issued_at_ms
+                FROM farm_timings f JOIN match_players mp ON mp.id=f.match_player_id
+                JOIN matches m ON m.id=mp.match_id
+                WHERE m.is_rated=1 AND mp.elo_start BETWEEN ? AND ?''',(lo,hi))]
+            player['benchmarks']['apm']=[dict(x) for x in self.conn.execute('''SELECT mp.id AS match_player_id,a.apm_min,a.apm_median,a.apm_max,a.eapm_min,a.eapm_median,a.eapm_max,a.apm_efficiency
+                FROM apm a JOIN match_players mp ON mp.id=a.match_player_id
+                JOIN matches m ON m.id=mp.match_id
+                WHERE m.is_rated=1 AND mp.elo_start BETWEEN ? AND ?''',(lo,hi))]
+        match=self.conn.execute('''SELECT m.played_at,m.duration_ms,m.match_type,m.is_rated,maps.map_name
+            FROM matches m LEFT JOIN maps ON maps.id=m.map_id WHERE m.id=?''',(match_id,)).fetchone()
+        return {'match_id':match_id,'played_at':match['played_at'],'duration_ms':match['duration_ms'],
+                'match_type':match['match_type'],'map_name':match['map_name'],'is_rated':match['is_rated'],'roster':roster}
+
+    def game_list_rows(self, filters: Filters):
+        """Return one read-only Games row per selected player-game.
+
+        Team averages are only reported when team IDs identify both sides and
+        every player on the side has a stored starting Elo.
+        """
+        matches = self.matches(filters, include_research=False)
+        result = []
+        for match in matches:
+            roster = [dict(row) for row in self.conn.execute('''SELECT mp.player_id,mp.team_id,mp.elo_start
+                FROM match_players mp WHERE mp.match_id=? ORDER BY mp.player_number''', (match.match_id,))]
+            sides = {row['team_id'] for row in roster if row['team_id'] is not None}
+            known_sides = match.player.team_id is not None and all(row['team_id'] is not None for row in roster) and len(sides) == 2
+            own_team = [row for row in roster if known_sides and row['team_id'] == match.player.team_id]
+            other_teams = [row for row in roster if known_sides and row['team_id'] != match.player.team_id]
+            def average(rows):
+                if not rows or any(row['elo_start'] is None for row in rows):
+                    return None
+                return round(sum(row['elo_start'] for row in rows) / len(rows))
+            is_team = match.match_type == 'team'
+            own_average = (average(own_team) if known_sides else None) if is_team else match.player.elo
+            other_average = (average(other_teams) if known_sides else None) if is_team else (match.opponents[0].elo if len(match.opponents) == 1 else None)
+            apm = self.conn.execute('SELECT eapm_median FROM apm WHERE match_player_id=?', (match.match_player_id,)).fetchone()
+            result.append({
+                'match_id': match.match_id, 'played_at': match.played_at,
+                'player': match.player.name, 'player_elo': match.player.elo,
+                'duration_ms': match.duration_ms, 'map': match.map_name,
+                'result': match.player.winner, 'eapm_median': apm[0] if apm else None,
+                'opponent_elo': other_average, 'team_elo': own_average,
+                'opponent_team_elo': other_average, 'is_team': is_team,
+            })
+        return result
 
     @staticmethod
     def _stream(cursor, chunk_size=256):

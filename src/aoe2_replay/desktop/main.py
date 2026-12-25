@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QLineEdit,
     QSpinBox,
+    QScrollArea,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -28,6 +30,8 @@ from aoe2_replay.analytics.analytics import format_time
 from aoe2_replay.desktop.apm_view import ApmView
 from aoe2_replay.desktop.farms_view import FarmsView
 from aoe2_replay.desktop.import_queue import ImportQueue
+from aoe2_replay.desktop.match_summary_view import MatchSummaryView
+from aoe2_replay.desktop.games_view import GamesView
 from aoe2_replay.desktop.profile_collection import ProfileCollector
 from aoe2_replay.desktop.jobs import JobRunner, match_from_dict
 from aoe2_replay.desktop.research_view import ResearchView
@@ -63,14 +67,20 @@ class MainWindow(QMainWindow):
         self.has_valid_player = False
         self.setWindowTitle("AoE2 Replay Analytics")
         self.resize(1350, 850)
+        self.content_scroll = QScrollArea()
+        self.content_scroll.setWidgetResizable(True)
+        self.content_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         root = QWidget()
-        self.setCentralWidget(root)
+        root.setMinimumSize(0, 0)
+        self.content_scroll.setWidget(root)
+        self.setCentralWidget(self.content_scroll)
         layout = QVBoxLayout(root)
         self.setStyleSheet(
-            "QMainWindow, QWidget { background: #f7f9fc; color: #172033; font-size: 10pt; } QComboBox, QSpinBox { background: #ffffff; padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 5px; min-height: 22px; } QComboBox:hover, QSpinBox:hover { border-color: #3b82f6; } QComboBox::drop-down { border: 0px; width: 20px; } QTableWidget { background: #ffffff; alternate-background-color: #f1f5f9; color: #172033; gridline-color: #dbe3ee; selection-background-color: #dbeafe; selection-color: #172033; border: 1px solid #d6deea; border-radius: 5px; } QHeaderView::section { background: #e8eef6; color: #263449; padding: 5px; border: 0; border-right: 1px solid #d2dbe7; border-bottom: 1px solid #c7d2e0; font-weight: 600; } QPushButton { padding: 5px 9px; border: 1px solid #cbd5e1; border-radius: 5px; background: #ffffff; color: #1e293b; } QPushButton:hover { background: #e8f0fb; border-color: #94a3b8; } QPushButton:disabled { background: #e8edf3; color: #788493; border-color: #d3dae2; }"
+            "QMainWindow, QWidget { background: #f7f9fc; color: #172033; font-size: 10pt; } QGroupBox { background: #f8fafc; border: 1px solid #d6deea; border-radius: 8px; margin-top: 9px; padding: 7px; font-weight: 600; } QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; color: #334155; } QComboBox, QSpinBox { background: #ffffff; padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 5px; min-height: 22px; } QComboBox:hover, QSpinBox:hover { border-color: #3b82f6; } QComboBox::drop-down { border: 0px; width: 20px; } QTableWidget { background: #ffffff; alternate-background-color: #f1f5f9; color: #172033; gridline-color: #dbe3ee; selection-background-color: #dbeafe; selection-color: #172033; border: 1px solid #d6deea; border-radius: 5px; } QHeaderView::section { background: #e8eef6; color: #263449; padding: 5px; border: 0; border-right: 1px solid #d2dbe7; border-bottom: 1px solid #c7d2e0; font-weight: 600; } QPushButton { padding: 5px 9px; border: 1px solid #cbd5e1; border-radius: 5px; background: #ffffff; color: #1e293b; } QPushButton:hover { background: #e8f0fb; border-color: #94a3b8; } QPushButton:checked { background: #dbeafe; border-color: #3b82f6; color: #1d4ed8; font-weight: 600; } QPushButton:disabled { background: #e8edf3; color: #788493; border-color: #d3dae2; }"
         )
-        source = QHBoxLayout()
-        layout.addLayout(source)
+        source_box = QGroupBox("Library")
+        source = QHBoxLayout(source_box)
+        layout.addWidget(source_box)
         source.addWidget(QLabel("Database:"))
         self.path_label = QLabel(str(self.path))
         self.path_label.setTextInteractionFlags(
@@ -86,37 +96,44 @@ class MainWindow(QMainWindow):
         source.addWidget(self.managed_button)
         self.managed_button.clicked.connect(self.open_managed_library)
 
-        import_row = QHBoxLayout()
-        layout.addLayout(import_row)
+        import_box = QGroupBox("Import recordings and collect profiles")
+        self.import_box = import_box
+        import_row = QGridLayout(import_box)
+        self.import_toggle = QPushButton("Show import and profile tools ▾")
+        self.import_toggle.setCheckable(True)
+        self.import_toggle.toggled.connect(self.toggle_import_tools)
+        layout.addWidget(self.import_toggle)
+        import_box.setVisible(False)
+        layout.addWidget(import_box)
         self.import_button = QPushButton("Import files…")
-        import_row.addWidget(self.import_button)
+        import_row.addWidget(self.import_button, 0, 0)
         self.import_button.clicked.connect(self.choose_import_files)
         self.cancel_import_button = QPushButton("Cancel pending")
-        import_row.addWidget(self.cancel_import_button)
+        import_row.addWidget(self.cancel_import_button, 0, 1)
         self.cancel_import_button.clicked.connect(self.cancel_pending_imports)
         self.cancel_import_button.setEnabled(False)
         self.profile_ids = QLineEdit()
         self.profile_ids.setPlaceholderText("World’s Edge profile IDs, comma or space separated")
-        import_row.addWidget(self.profile_ids, 1)
+        import_row.addWidget(self.profile_ids, 1, 0, 1, 3)
         self.profile_mode = QComboBox()
         self.profile_mode.addItem("1v1", "1v1")
         self.profile_mode.addItem("Team", "team")
         self.profile_mode.addItem("All ranked", "all")
         self.profile_mode.addItem("Any match", "any")
-        import_row.addWidget(self.profile_mode)
+        import_row.addWidget(self.profile_mode, 1, 3)
         self.profile_limit = QSpinBox()
         self.profile_limit.setRange(1, 500)
         self.profile_limit.setValue(50)
-        import_row.addWidget(self.profile_limit)
+        import_row.addWidget(self.profile_limit, 1, 4)
         self.profile_persistent = QCheckBox("Persistent")
         self.profile_persistent.setToolTip("Continue through paginated Companion history until this many new imports are saved or available history ends.")
-        import_row.addWidget(self.profile_persistent)
+        import_row.addWidget(self.profile_persistent, 1, 5)
         self.profile_button = QPushButton("Collect profiles")
         self.profile_button.setEnabled(managed)
-        import_row.addWidget(self.profile_button)
+        import_row.addWidget(self.profile_button, 1, 6)
         self.profile_button.clicked.connect(self.collect_profiles)
         self.profile_cancel_button = QPushButton("Cancel collection")
-        import_row.addWidget(self.profile_cancel_button)
+        import_row.addWidget(self.profile_cancel_button, 1, 7)
         self.profile_cancel_button.clicked.connect(self.profile_collector.cancel)
         self.profile_cancel_button.setEnabled(False)
         self.import_results = QComboBox()
@@ -124,10 +141,10 @@ class MainWindow(QMainWindow):
         self.import_results.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
-        import_row.addWidget(self.import_results, 1)
+        import_row.addWidget(self.import_results, 0, 2, 1, 5)
         self.import_results.currentIndexChanged.connect(self.import_result_selected)
         self.open_match_button = QPushButton("Open match")
-        import_row.addWidget(self.open_match_button)
+        import_row.addWidget(self.open_match_button, 0, 7)
         self.open_match_button.setEnabled(False)
         self.open_match_button.clicked.connect(self.open_imported_match)
         self.setAcceptDrops(True)
@@ -135,9 +152,13 @@ class MainWindow(QMainWindow):
             "Drop .aoe2record files here" if managed else "Read-only database"
         )
         self.import_button.setEnabled(False)
-        controls = QGridLayout()
-        layout.addLayout(controls)
+        filter_box = QGroupBox("Game filters")
+        controls = QGridLayout(filter_box)
+        layout.addWidget(filter_box)
         self.player = QComboBox()
+        self.player.setMinimumWidth(280)
+        self.player.setMinimumContentsLength(28)
+        self.player.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.map = QComboBox()
         self.civ = QComboBox()
         self.opponent = QComboBox()
@@ -204,28 +225,42 @@ class MainWindow(QMainWindow):
             self.include_unrated,
             reset,
         ]
-        navigation = QHBoxLayout()
-        layout.addLayout(navigation)
+        navigation_box = QGroupBox("Analysis")
+        navigation = QHBoxLayout(navigation_box)
+        navigation.addStretch(1)
+        layout.addWidget(navigation_box)
         self.stack = QStackedWidget()
         self.farms = FarmsView()
         self.apm = ApmView()
         self.research = ResearchView()
+        self.match_summary = MatchSummaryView()
+        self.games = GamesView()
+        self.games.open_summary.connect(self.open_game_summary)
+        self.match_summary.selector.currentIndexChanged.connect(self.request_match_summary)
         for view in (self.farms, self.apm, self.research):
             view.async_request = self.request_analysis
+        self.back_to_games = QPushButton("← Back to Games")
+        self.match_summary.layout().insertWidget(0, self.back_to_games)
+        self.back_to_games.clicked.connect(lambda: self.stack.setCurrentWidget(self.games))
+        self.nav_buttons = []
         for i, (name, view) in enumerate(
             [
+                ("Games", self.games),
                 ("Farm Timings", self.farms),
                 ("APM & eAPM", self.apm),
                 ("Research Timings", self.research),
             ]
         ):
             b = QPushButton(name)
+            b.setCheckable(True)
+            b.setAutoExclusive(True)
             navigation.addWidget(b)
-            b.clicked.connect(lambda checked=False, index=i: self.stack.setCurrentIndex(index))
+            self.nav_buttons.append(b)
+            b.clicked.connect(lambda checked=False, index=i: self.navigate(index))
             self.stack.addWidget(view)
-        units = QPushButton("Units — Coming Soon")
-        units.setEnabled(False)
-        navigation.addWidget(units)
+            if i == 0: b.setChecked(True)
+        navigation.addStretch(1)
+        self.stack.addWidget(self.match_summary)
         layout.addWidget(self.stack, 1)
         self.player.currentIndexChanged.connect(self.player_changed)
         for w in (
@@ -256,6 +291,10 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Managed library unavailable", str(exc))
             return
         self.open_db(self.managed_path, managed=True)
+
+    def toggle_import_tools(self, visible):
+        self.import_box.setVisible(visible)
+        self.import_toggle.setText("Hide import and profile tools ▴" if visible else "Show import and profile tools ▾")
 
     def choose_import_files(self):
         files, _ = QFileDialog.getOpenFileNames(
@@ -464,7 +503,9 @@ class MainWindow(QMainWindow):
             else None
         )
         self.filter_timer.stop()
-        self.jobs.invalidate(("main", "farm", "apm", "research", "research_options"))
+        self.jobs.invalidate(("main", "games", "farm", "apm", "research", "research_options", "match_summary"))
+        self.games.set_loading()
+        self.match_summary.set_matches([])
         self.pending_jobs.clear()
         self.deferred_views.clear()
         self.clear_busy()
@@ -535,6 +576,8 @@ class MainWindow(QMainWindow):
             if channel == "main" and self.current_operation == "players":
                 self.pending_path = None
                 self.pending_managed = self.managed_session
+            if channel in ("main", "games"):
+                self.games.set_rows([], "Could not load games for this database or filter.")
             self.status.setText(f"Query failed: {error}")
             return
         if channel == "research_options":
@@ -544,6 +587,13 @@ class MainWindow(QMainWindow):
             {"farm": self.farms, "apm": self.apm, "research": self.research}[
                 channel
             ].apply_analysis(result)
+            return
+        if channel == "games":
+            if generation == self.jobs.generations.get("games"):
+                self.games.set_rows(result)
+            return
+        if channel == "match_summary":
+            self.match_summary.set_summary(result)
             return
         if generation != self.request_generation:
             return
@@ -565,7 +615,8 @@ class MainWindow(QMainWindow):
             if result:
                 self.player.addItem("All Players (Population)", -1)
             for p in result:
-                self.player.addItem(f"{p['current_name']} ({p['games']} games)", p["id"])
+                external = f"[{p['aoe_user_id']}]" if p.get('aoe_user_id') is not None else "[unknown id]"
+                self.player.addItem(f"{p['current_name']} {external} ({p['games']} games)", p["id"])
             selected = (
                 next(
                     (i + 1 for i, p in enumerate(result) if p["id"] == self.refresh_player_id), None
@@ -576,14 +627,7 @@ class MainWindow(QMainWindow):
             selected = (
                 selected
                 if selected is not None
-                else next(
-                    (
-                        i + 1
-                        for i, p in enumerate(result)
-                        if p["current_name"].casefold() == "sibro"
-                    ),
-                    1,
-                )
+                else (1 if result else -1)
             )
             self.player.setCurrentIndex(selected if result else -1)
             self.player.blockSignals(False)
@@ -643,7 +687,9 @@ class MainWindow(QMainWindow):
             self.pending_action = "player"
         elif self.pending_action != "player" and self.current_operation != "options":
             self.pending_action = "filters"
-        self.jobs.invalidate(("main", "farm", "apm", "research", "research_options"))
+        self.jobs.invalidate(("main", "games", "farm", "apm", "research", "research_options", "match_summary"))
+        self.games.set_loading()
+        self.match_summary.set_matches([])
         self.pending_jobs.clear()
         self.mark_busy("main", "Updating filters…")
         self.filter_timer.start()
@@ -700,6 +746,45 @@ class MainWindow(QMainWindow):
         context = f"[{who} | {elo} | {self.civ.currentText()} | {self.map.currentText()} | vs {self.opponent.currentText()} | {self.mode.currentText()} | {self.result.currentText()} | {self.duration.currentText()}]"
         for view in (self.farms, self.apm, self.research):
             view.set_data(matches, context)
+        match_id = self.match_summary.set_matches(matches)
+        self.request_match_summary(match_id=match_id)
+        if matches:
+            self.jobs.submit(self.path, "games", {"filters": self.current_filters.__dict__}, channel="games")
+        else:
+            self.games.set_rows([])
+
+    def navigate(self, index):
+        view = self.stack.widget(index)
+        if view is self.games and self.player.currentData() == -1 and self.player_rows:
+            # players() is ordered by games descending, then name, so ties are stable.
+            best = self.player_rows[0]
+            selected = self.player.findData(best["id"])
+            if selected >= 0:
+                self.player.setCurrentIndex(selected)
+        self.stack.setCurrentIndex(index)
+        if index < len(self.nav_buttons):
+            self.nav_buttons[index].setChecked(True)
+
+    def open_game_summary(self, match_id):
+        self.match_summary.selector.blockSignals(True)
+        index = self.match_summary.selector.findData(match_id)
+        if index < 0:
+            self.match_summary.selector.addItem(f"Game {match_id}", match_id)
+            index = self.match_summary.selector.count() - 1
+        self.match_summary.selector.setCurrentIndex(index)
+        self.match_summary.selector.blockSignals(False)
+        self.request_match_summary(match_id=match_id)
+        self.stack.setCurrentWidget(self.match_summary)
+        self.nav_buttons[0].setChecked(True)
+
+    def request_match_summary(self, index=None, match_id=None):
+        match_id = self.match_summary.selector.currentData() if match_id is None else match_id
+        self.jobs.invalidate(("match_summary",))
+        self.match_summary.clear_summary()
+        if match_id is None:
+            self.match_summary.clear_summary('No matches for the current filters.')
+            return
+        self.jobs.submit(self.path, "game_summary", {"match_id": int(match_id)}, channel="match_summary")
 
     def request_analysis(self, kind, payload, channel):
         if self.jobs.closed or not self.has_valid_player:

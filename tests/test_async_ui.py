@@ -15,7 +15,66 @@ class AsyncUiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls): cls.app=QApplication.instance() or QApplication([])
     def wait(self,window):
-        loop=QEventLoop(); timer=QTimer(); timer.setInterval(30); timer.timeout.connect(lambda:loop.quit() if not window.pending_jobs and not window.filter_timer.isActive() else None); timer.start(); QTimer.singleShot(30000,loop.quit); loop.exec(); timer.stop()
+        loop=QEventLoop(); timer=QTimer(); timer.setInterval(30); timer.timeout.connect(lambda:loop.quit() if not window.pending_jobs and not window.jobs.pending and not window.filter_timer.isActive() else None); timer.start(); QTimer.singleShot(30000,loop.quit); loop.exec(); timer.stop()
+    def test_games_is_initial_view_small_windows_fit_and_import_tools_collapse(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'fixture.db'; conn=sqlite3.connect(path); conn.executescript(SCHEMA); conn.close()
+            window=MainWindow(path); window.resize(1350,850); window.show(); self.wait(window); self.app.processEvents()
+            self.assertIs(window.stack.currentWidget(),window.games)
+            self.assertLessEqual(window.height(),850)
+            self.assertEqual(window.player.currentData(),window.player_rows[0]['id'])
+            self.assertGreaterEqual(window.player.width(),280)
+            self.assertEqual(window.content_scroll.horizontalScrollBar().maximum(),0)
+            self.assertGreaterEqual(window.games.open_button.width(),window.games.open_button.sizeHint().width())
+            self.assertLess(window.games.open_button.geometry().right(),window.games.width())
+            self.assertFalse(window.import_box.isVisible())
+            window.import_toggle.click(); self.app.processEvents()
+            self.assertTrue(window.import_box.isVisible())
+            window.resize(1000,700); self.app.processEvents()
+            self.assertEqual((window.width(),window.height()),(1000,700))
+            self.assertTrue(window.content_scroll.verticalScrollBar().maximum() >= 0)
+            self.assertTrue(any(button.isChecked() and button.text()=='Games' for button in window.nav_buttons))
+            window.close()
+    def test_population_to_games_selects_most_games_without_resetting_other_filters(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'fixture.db'; conn=sqlite3.connect(path); conn.executescript(SCHEMA); conn.close()
+            window=MainWindow(path); window.show(); self.wait(window)
+            all_index=window.player.findData(-1)
+            self.assertGreaterEqual(all_index,0)
+            window.player.setCurrentIndex(all_index); self.wait(window)
+            window.mode.setCurrentIndex(window.mode.findData('team')); self.wait(window)
+            window.navigate(1)
+            window.navigate(0)
+            self.assertEqual(window.player.currentData(),window.player_rows[0]['id'])
+            self.assertEqual(window.mode.currentData(),'team')
+            self.wait(window)
+            window.close()
+    def test_games_rows_clear_immediately_on_filter_and_database_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'fixture.db'; conn=sqlite3.connect(path); conn.executescript(SCHEMA); conn.close()
+            empty=Path(folder)/'empty.db'; conn=sqlite3.connect(empty); conn.executescript(EMPTY_SCHEMA); conn.close()
+            conn=sqlite3.connect(path); conn.execute('ALTER TABLE apm ADD COLUMN eapm_median REAL'); conn.commit(); conn.close()
+            window=MainWindow(path); window.show(); self.wait(window)
+            self.assertGreater(window.games.table.rowCount(),0)
+            old_generation=window.jobs.generations['games']
+            window.queue_filter_request('filters')
+            self.assertEqual(window.games.table.rowCount(),0)
+            self.assertFalse(window.games.open_button.isEnabled())
+            self.assertEqual(window.games.empty.text(),'Loading games…')
+            window.job_complete('games',old_generation,[{'match_id':999}],None)
+            self.assertEqual(window.games.table.rowCount(),0)
+            self.wait(window)
+            self.assertGreater(window.games.table.rowCount(),0)
+            old_generation=window.jobs.generations['games']
+            window.open_db(empty)
+            self.assertEqual(window.games.table.rowCount(),0)
+            self.assertFalse(window.games.open_button.isEnabled())
+            window.job_complete('games',old_generation,[{'match_id':999}],None)
+            self.assertEqual(window.games.table.rowCount(),0)
+            self.wait(window)
+            self.assertEqual(window.games.table.rowCount(),0)
+            self.assertEqual(window.games.empty.text(),'No games match the current filters.')
+            window.close()
     def test_spawn_filter_sort_switch_and_empty_database(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'fixture.db'; conn=sqlite3.connect(path); conn.executescript(SCHEMA); conn.close()
@@ -44,6 +103,22 @@ class AsyncUiTests(unittest.TestCase):
             def clear_busy(self): self.error_seen=True
         dummy=Dummy(); MainWindow.job_complete(dummy,'farm',1,{'unexpected':True},'old failure')
         self.assertEqual(dummy.pending_jobs,{'farm'}); self.assertFalse(dummy.error_seen)
+
+    def test_match_summary_clears_on_selection_and_ignores_stale_completion(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'fixture.db'; conn=sqlite3.connect(path); conn.executescript(SCHEMA); conn.close()
+            window=MainWindow(path); window.show(); self.wait(window)
+            view=window.match_summary
+            view.tables['apm'].setColumnCount(1); view.tables['apm'].setRowCount(1)
+            from PySide6.QtWidgets import QTableWidgetItem
+            view.tables['apm'].setItem(0,0,QTableWidgetItem('old'))
+            old_generation=window.jobs.generations.get('match_summary',0)
+            view.selector.setCurrentIndex(-1)
+            self.assertEqual(view.tables['apm'].rowCount(),0)
+            self.assertEqual(view.header.text(),'No matches for the current filters.')
+            window.job_complete('match_summary',old_generation,{'played_at':'stale'},None)
+            self.assertNotIn('stale',view.header.text())
+            window.close()
     def test_filter_signal_invalidates_before_debounce_and_player_priority_survives_filter_signal(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'fixture.db'; conn=sqlite3.connect(path); conn.executescript(SCHEMA); conn.close()

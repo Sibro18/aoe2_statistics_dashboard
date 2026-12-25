@@ -6,6 +6,27 @@ the standalone viewer and its chart requirements.
 
 ## Reading the results
 
+The **Games** view lists the current filtered games with date, player, rating,
+duration, map, result, median eAPM and opponent rating. Team games show the
+average Elo of recorded human participants on each identified side; unknown
+membership or rating keeps that average unknown, and unrecorded participants
+are not inferred. Select a row and choose **Open game summary** to
+compare its full roster. When Games opens with All Players selected, the player
+with the most stored games is selected automatically (ties follow the player
+name order).
+
+The **Game Summary** view displays four tables for the recorded roster: research clicks and finishes, farm placement
+estimates, requested unit names by age/rank, and APM values. For timed and APM
+metrics, a hover note shows the metric value minus the median across rated
+player-games whose replay-derived starting Elo is within ±300 inclusive of that
+player's Elo. The selected game is included when rated. Repeated research
+events are reduced to one median per player-game; each displayed sample count
+counts only known observations. Unrated players and missing values have no
+comparison. Replay-derived Elo can differ from an external site's current
+rating, so it is shown as the cohort key, not asserted as verified pre-match Elo.
+  Unit rows show requested queue amount rankings already stored by the parser;
+they do not count units actually produced or surviving.
+
 - Select a player or **All Players (Population)**. A population observation is one
   player in one game. A four-player match contributes four perspectives. Unit
   and research filters refer to the same participant. Unknown outcomes stay

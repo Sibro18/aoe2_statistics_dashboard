@@ -7,6 +7,7 @@ from statistics import median
 from PySide6.QtCore import QObject, Signal
 from aoe2_replay.storage.reader import Database, Filters, Match, Person
 from aoe2_replay.analytics.analytics import batches, farm_batch_winrates, farm_value, farm_win_loss_values, apm_buckets, win_loss_metric, format_time, research_quartiles, elo_bracket_groups
+from aoe2_replay.analytics.match_summary import game_summary
 
 
 def _match_dict(match):
@@ -37,11 +38,19 @@ def child_job(db_path, operation, payload):
         db=Database(db_path)
         try: return [dict(row) for row in db.players()]
         finally: db.close()
+    if operation == 'game_summary':
+        db=Database(db_path)
+        try: return game_summary(db.game_summary_rows(payload['match_id']))
+        finally: db.close()
     if operation == 'matches':
         db=Database(db_path)
         try:
             fs=payload['filters']; matches=db.matches(Filters(**fs))
             return [_match_dict(m) for m in matches]
+        finally: db.close()
+    if operation == 'games':
+        db=Database(db_path)
+        try: return db.game_list_rows(Filters(**payload['filters']))
         finally: db.close()
     if operation == 'options':
         db=Database(db_path)

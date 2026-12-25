@@ -35,9 +35,8 @@ See the [import workflow](ingestion.md) for user-facing behavior.
 
 ## Roadmap and acceptance checks
 
-The package, shared ingestion and desktop import are the first three stages.
-Profile collection is available through the CLI. Its desktop controls and
-automatic post-match monitoring are future work.
+The package, shared ingestion, desktop import and desktop profile collection
+are implemented. Automatic post-match monitoring is future work.
 
 | Stage | Acceptance check |
 | --- | --- |
