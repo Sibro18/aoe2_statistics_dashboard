@@ -1,8 +1,5 @@
-"""AoE2 replay analytics desktop entry point."""
+"""Main window and navigation for the AoE2 replay dashboard."""
 
-import argparse
-import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
@@ -16,30 +13,28 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QMessageBox,
     QPushButton,
-    QLineEdit,
-    QSpinBox,
     QScrollArea,
+    QSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from aoe2_replay.analytics.analytics import format_time
-from aoe2_replay.desktop.apm_view import ApmView
-from aoe2_replay.desktop.farms_view import FarmsView
-from aoe2_replay.desktop.import_queue import ImportQueue
-from aoe2_replay.desktop.match_summary_view import MatchSummaryView
-from aoe2_replay.desktop.games_view import GamesView
-from aoe2_replay.desktop.profile_collection import ProfileCollector
-from aoe2_replay.desktop.jobs import JobRunner, match_from_dict
-from aoe2_replay.desktop.research_view import ResearchView
-from aoe2_replay.storage.reader import Filters
-from aoe2_replay.storage.writer import DEFAULT_DB, MatchDatabase
+from aoe2_replay.application.library import DEFAULT_DB
+from aoe2_replay.application.queries import Filters, match_from_dict
+from aoe2_replay.ui.features.dashboard.apm_view import ApmView
+from aoe2_replay.ui.features.dashboard.farms_view import FarmsView
+from aoe2_replay.ui.features.dashboard.games_view import GamesView
+from aoe2_replay.ui.features.dashboard.imports import DashboardImports
+from aoe2_replay.ui.features.dashboard.match_summary_view import MatchSummaryView
+from aoe2_replay.ui.features.dashboard.research_view import ResearchView
+from aoe2_replay.ui.workers.import_queue import ImportQueue
+from aoe2_replay.ui.workers.jobs import JobRunner
+from aoe2_replay.ui.workers.profile_collection import ProfileCollector
 
 
-class MainWindow(QMainWindow):
+class MainWindow(DashboardImports, QMainWindow):
     def __init__(self, path, *, managed=False):
         super().__init__()
         self.managed_session = managed
@@ -57,6 +52,7 @@ class MainWindow(QMainWindow):
         self.profile_collector.progress.connect(self.profile_progress)
         self.profile_collector.finished.connect(self.profile_finished)
         self.profile_collector.committed.connect(self.profile_committed)
+        self.profile_collector.check_saved.connect(self.profile_committed)
         self.refresh_player_id = None
         self.import_history = []
         self.jobs = JobRunner(self)
@@ -96,69 +92,16 @@ class MainWindow(QMainWindow):
         source.addWidget(self.managed_button)
         self.managed_button.clicked.connect(self.open_managed_library)
 
-        import_box = QGroupBox("Import recordings and collect profiles")
-        self.import_box = import_box
-        import_row = QGridLayout(import_box)
-        self.import_toggle = QPushButton("Show import and profile tools ▾")
-        self.import_toggle.setCheckable(True)
-        self.import_toggle.toggled.connect(self.toggle_import_tools)
-        layout.addWidget(self.import_toggle)
-        import_box.setVisible(False)
-        layout.addWidget(import_box)
-        self.import_button = QPushButton("Import files…")
-        import_row.addWidget(self.import_button, 0, 0)
-        self.import_button.clicked.connect(self.choose_import_files)
-        self.cancel_import_button = QPushButton("Cancel pending")
-        import_row.addWidget(self.cancel_import_button, 0, 1)
-        self.cancel_import_button.clicked.connect(self.cancel_pending_imports)
-        self.cancel_import_button.setEnabled(False)
-        self.profile_ids = QLineEdit()
-        self.profile_ids.setPlaceholderText("World’s Edge profile IDs, comma or space separated")
-        import_row.addWidget(self.profile_ids, 1, 0, 1, 3)
-        self.profile_mode = QComboBox()
-        self.profile_mode.addItem("1v1", "1v1")
-        self.profile_mode.addItem("Team", "team")
-        self.profile_mode.addItem("All ranked", "all")
-        self.profile_mode.addItem("Any match", "any")
-        import_row.addWidget(self.profile_mode, 1, 3)
-        self.profile_limit = QSpinBox()
-        self.profile_limit.setRange(1, 500)
-        self.profile_limit.setValue(50)
-        import_row.addWidget(self.profile_limit, 1, 4)
-        self.profile_persistent = QCheckBox("Persistent")
-        self.profile_persistent.setToolTip("Continue through paginated Companion history until this many new imports are saved or available history ends.")
-        import_row.addWidget(self.profile_persistent, 1, 5)
-        self.profile_button = QPushButton("Collect profiles")
-        self.profile_button.setEnabled(managed)
-        import_row.addWidget(self.profile_button, 1, 6)
-        self.profile_button.clicked.connect(self.collect_profiles)
-        self.profile_cancel_button = QPushButton("Cancel collection")
-        import_row.addWidget(self.profile_cancel_button, 1, 7)
-        self.profile_cancel_button.clicked.connect(self.profile_collector.cancel)
-        self.profile_cancel_button.setEnabled(False)
-        self.import_results = QComboBox()
-        self.import_results.setMinimumContentsLength(32)
-        self.import_results.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-        )
-        import_row.addWidget(self.import_results, 0, 2, 1, 5)
-        self.import_results.currentIndexChanged.connect(self.import_result_selected)
-        self.open_match_button = QPushButton("Open match")
-        import_row.addWidget(self.open_match_button, 0, 7)
-        self.open_match_button.setEnabled(False)
-        self.open_match_button.clicked.connect(self.open_imported_match)
-        self.setAcceptDrops(True)
-        self.import_results.setPlaceholderText(
-            "Drop .aoe2record files here" if managed else "Read-only database"
-        )
-        self.import_button.setEnabled(False)
+        self.build_import_controls(layout, managed)
         filter_box = QGroupBox("Game filters")
         controls = QGridLayout(filter_box)
         layout.addWidget(filter_box)
         self.player = QComboBox()
         self.player.setMinimumWidth(280)
         self.player.setMinimumContentsLength(28)
-        self.player.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.player.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
         self.map = QComboBox()
         self.civ = QComboBox()
         self.opponent = QComboBox()
@@ -205,9 +148,11 @@ class MainWindow(QMainWindow):
             controls.addWidget(w, row, col + 1)
         self.count = QLabel("Filtered matches: 0 / 0")
         controls.addWidget(self.count, 1, 8, 1, 2)
+        self.last_checked = QLabel("Last checked: Unknown")
+        controls.addWidget(self.last_checked, 0, 8, 1, 4)
         self.status = QLabel("")
         self.profile_collector.detail.connect(self.profile_detail)
-        controls.addWidget(self.status, 3, 0, 1, 12)
+        controls.addWidget(self.status, 4, 0, 1, 12)
         reset = QPushButton("Reset Filters")
         controls.addWidget(reset, 1, 10, 1, 1)
         reset.clicked.connect(self.reset)
@@ -258,7 +203,8 @@ class MainWindow(QMainWindow):
             self.nav_buttons.append(b)
             b.clicked.connect(lambda checked=False, index=i: self.navigate(index))
             self.stack.addWidget(view)
-            if i == 0: b.setChecked(True)
+            if i == 0:
+                b.setChecked(True)
         navigation.addStretch(1)
         self.stack.addWidget(self.match_summary)
         layout.addWidget(self.stack, 1)
@@ -283,200 +229,6 @@ class MainWindow(QMainWindow):
         self.pending_action = "filters"
         self.jobs.signals.complete.connect(self.job_complete)
         self.open_db(self.path)
-
-    def open_managed_library(self):
-        try:
-            MatchDatabase(self.managed_path)
-        except Exception as exc:
-            QMessageBox.critical(self, "Managed library unavailable", str(exc))
-            return
-        self.open_db(self.managed_path, managed=True)
-
-    def toggle_import_tools(self, visible):
-        self.import_box.setVisible(visible)
-        self.import_toggle.setText("Hide import and profile tools ▴" if visible else "Show import and profile tools ▾")
-
-    def choose_import_files(self):
-        files, _ = QFileDialog.getOpenFileNames(
-            self, "Import replay recordings", "", "AoE2 recordings (*.aoe2record)"
-        )
-        if files:
-            self.queue_import(files)
-
-    def queue_import(self, paths):
-        accepted = [
-            str(Path(p).expanduser().resolve())
-            for p in paths
-            if str(p).lower().endswith(".aoe2record")
-        ]
-        if not accepted:
-            return
-        if not self.managed_session:
-            self.status.setText("Switch to the managed library before importing.")
-            return
-        if self.pending_path is not None:
-            self.status.setText("Wait for the current database to finish opening before importing.")
-            return
-        try:
-            self.import_queue.enqueue(accepted)
-        except ValueError as exc:
-            self.status.setText(str(exc))
-            return
-        self.import_button.setEnabled(False)
-        self.cancel_import_button.setEnabled(True)
-        self.status.setText(f"Queued {len(accepted)} recording(s)…")
-
-    def cancel_pending_imports(self):
-        self.import_queue.cancel_pending()
-        self.status.setText("Cancelled recordings waiting in the import queue.")
-
-    def collect_profiles(self):
-        if not self.managed_session or self.pending_path is not None:
-            self.status.setText("Switch to the managed library before collecting profiles.")
-            return
-        try:
-            self.profile_collector.start(self.path, self.profile_ids.text().replace(",", " ").split(),
-                                         mode=self.profile_mode.currentData(),
-                                         limit=self.profile_limit.value(),
-                                         persistent=self.profile_persistent.isChecked())
-        except ValueError as exc:
-            self.status.setText(str(exc))
-            return
-        self.profile_button.setEnabled(False)
-        self.profile_cancel_button.setEnabled(True)
-        self.status.setText("Collecting profile match history…")
-
-    def profile_progress(self, current, total, imported, skipped, errors):
-        self.status.setText(f"Profile {current}/{total}: {imported} imported, {skipped} skipped, {errors} failures")
-
-    def profile_detail(self, detail):
-        self.import_results.addItem(detail)
-        self.import_results.setCurrentIndex(self.import_results.count() - 1)
-
-    def profile_committed(self, database):
-        if Path(database) == self.path and self.managed_session:
-            self.profile_refresh_dirty = True
-            self.refresh_profile_commits()
-
-    def refresh_profile_commits(self):
-        if self.profile_refresh_dirty and self.managed_session and self.pending_path is None:
-            self.profile_refresh_dirty = False
-            self.open_db(self.path)
-
-    def profile_finished(self, database, totals):
-        self.profile_button.setEnabled(self.managed_session and self.pending_path is None)
-        self.profile_cancel_button.setEnabled(False)
-        if Path(database) == self.path and totals["imported"] and self.pending_path is None:
-            self.open_db(self.path)
-        reasons = {"history_exhausted": "available history ended",
-                   "no_progress_page": "a page had no new match IDs",
-                   "page_bound": "the 50 page safety limit was reached",
-                   "page_error": "a history page request failed"}
-        reason_text = "; ".join(
-            f"profile {pid}: {reasons.get(reason, reason)}"
-            for pid, reason in totals.get("stop_reasons", [])
-            if reason not in {"target_met", "cancelled"}
-        )
-        self.status.setText(f"Profile collection {'cancelled; ' if totals['cancelled'] else ''}finished: "
-                            f"{totals['imported']} imported, {totals['skipped']} skipped, {totals['errors']} failures"
-                            + (f", {totals.get('shortfall', 0)} short of target" if totals.get("shortfall") else "")
-                            + (f" — {reason_text}" if reason_text else "")
-                            + (f" — {totals['failure']}" if totals.get("failure") else ""))
-
-    def log_import(self, filename, result):
-        self.import_history.append((filename, result))
-        label = f"{filename}: {result['status']}" + (
-            f" — {result['reason']}" if result.get("reason") else ""
-        )
-        self.import_results.addItem(label, len(self.import_history) - 1)
-        self.import_results.setItemData(
-            self.import_results.count() - 1, result.get("reason", ""), Qt.ItemDataRole.ToolTipRole
-        )
-        self.import_results.setCurrentIndex(self.import_results.count() - 1)
-        self.open_match_button.setEnabled(result.get("match_id") is not None)
-        try:
-            self.import_log_path.parent.mkdir(parents=True, exist_ok=True)
-            with self.import_log_path.open("a", encoding="utf-8") as log:
-                log.write(
-                    f"{datetime.now(timezone.utc).isoformat()} | {filename} | {result['status']} | {result.get('reason', '')}\n"
-                )
-        except OSError as exc:
-            self.status.setText(f"Import log could not be written: {exc}")
-
-    def import_item_done(self, library, path, result):
-        self.log_import(Path(path).name, result)
-        if Path(library) != self.path:
-            return
-        self.status.setText(f"{Path(path).name}: {result['status']}")
-        if result["status"] in ("imported", "duplicate"):
-            self.import_refresh_dirty = True
-
-    def import_finished(self):
-        self.import_button.setEnabled(self.managed_session)
-        self.cancel_import_button.setEnabled(False)
-        if self.import_refresh_dirty and self.managed_session and self.pending_path is None:
-            self.import_refresh_dirty = False
-            self.open_db(self.path)
-
-    def open_imported_match(self):
-        index = self.import_results.currentData()
-        if index is None or index >= len(self.import_history):
-            return
-        filename, result = self.import_history[index]
-        summary = result.get("summary", {})
-        lines = [f"{filename} · {result['status']}"]
-        if summary.get("summary_error"):
-            lines.append(f"Could not load match details. {summary['summary_error']}")
-        else:
-            lines.append(
-                f"{summary.get('map_name') or 'Unknown map'} · "
-                f"{format_time(summary.get('duration_ms'))} · {summary.get('played_at', '')}"
-            )
-        for player in summary.get("roster", []):
-            outcome = {1: "win", 0: "loss"}.get(player["winner"], "unknown result")
-            apm = player["apm_median"]
-            lines.extend(
-                [
-                    "",
-                    f"{player['current_name']} · {player['civ_name'] or 'Unknown civ'} · {outcome}",
-                    f"Median APM {apm if apm is not None else '—'} · "
-                    f"First farm estimate {format_time(player['first_farm_ms'])}",
-                ]
-            )
-        message = "\n".join(lines)
-        box = QMessageBox(self)
-        box.setWindowTitle("Import result")
-        box.setTextFormat(Qt.TextFormat.PlainText)
-        box.setText(message)
-        box.setDetailedText(f"Match UUID: {result.get('match_uuid') or 'unknown'}")
-        box.exec()
-
-    def import_result_selected(self, index):
-        result_index = self.import_results.itemData(index) if index >= 0 else None
-        valid = result_index is not None and result_index < len(self.import_history)
-        self.open_match_button.setEnabled(
-            bool(valid and self.import_history[result_index][1].get("match_id") is not None)
-        )
-
-    def dragEnterEvent(self, event):
-        if (
-            self.managed_session
-            and self.pending_path is None
-            and event.mimeData().hasUrls()
-            and any(
-                u.toLocalFile().lower().endswith(".aoe2record") for u in event.mimeData().urls()
-            )
-        ):
-            event.acceptProposedAction()
-
-    def dropEvent(self, event):
-        paths = [
-            u.toLocalFile()
-            for u in event.mimeData().urls()
-            if u.toLocalFile().lower().endswith(".aoe2record")
-        ]
-        self.queue_import(paths)
-        event.acceptProposedAction()
 
     def browse(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -503,7 +255,9 @@ class MainWindow(QMainWindow):
             else None
         )
         self.filter_timer.stop()
-        self.jobs.invalidate(("main", "games", "farm", "apm", "research", "research_options", "match_summary"))
+        self.jobs.invalidate(
+            ("main", "games", "farm", "apm", "research", "research_options", "match_summary")
+        )
         self.games.set_loading()
         self.match_summary.set_matches([])
         self.pending_jobs.clear()
@@ -607,7 +361,9 @@ class MainWindow(QMainWindow):
                 "Drop .aoe2record files here" if self.managed_session else "Read-only database"
             )
             self.managed_button.setEnabled(not self.managed_session)
-            self.profile_button.setEnabled(self.managed_session and not self.profile_collector.running)
+            self.profile_button.setEnabled(
+                self.managed_session and not self.profile_collector.running
+            )
             self.import_button.setEnabled(self.managed_session and not self.import_queue.active)
             self.player_rows = result
             self.player.blockSignals(True)
@@ -615,7 +371,9 @@ class MainWindow(QMainWindow):
             if result:
                 self.player.addItem("All Players (Population)", -1)
             for p in result:
-                external = f"[{p['aoe_user_id']}]" if p.get('aoe_user_id') is not None else "[unknown id]"
+                external = (
+                    f"[{p['aoe_user_id']}]" if p.get("aoe_user_id") is not None else "[unknown id]"
+                )
                 self.player.addItem(f"{p['current_name']} {external} ({p['games']} games)", p["id"])
             selected = (
                 next(
@@ -624,11 +382,7 @@ class MainWindow(QMainWindow):
                 if self.refresh_player_id not in (None, -1)
                 else (0 if self.refresh_player_id == -1 and result else None)
             )
-            selected = (
-                selected
-                if selected is not None
-                else (1 if result else -1)
-            )
+            selected = selected if selected is not None else (1 if result else -1)
             self.player.setCurrentIndex(selected if result else -1)
             self.player.blockSignals(False)
             self.refresh_player_id = None
@@ -657,6 +411,17 @@ class MainWindow(QMainWindow):
     def player_changed(self):
         if self.pending_path is not None:
             return
+        selected_id = self.player.currentData()
+        selected = next((row for row in self.player_rows if row["id"] == selected_id), None)
+        if selected_id in (None, -1):
+            self.last_checked.clear()
+            self.last_checked.setVisible(False)
+        else:
+            self.last_checked.setVisible(True)
+            self.last_checked.setText(
+                "Last checked: "
+                + self.format_last_checked(selected.get("last_checked_at") if selected else None)
+            )
         if self.player.currentData() is None:
             self.has_valid_player = False
             self.jobs.invalidate(("farm", "apm", "research", "research_options"))
@@ -687,7 +452,9 @@ class MainWindow(QMainWindow):
             self.pending_action = "player"
         elif self.pending_action != "player" and self.current_operation != "options":
             self.pending_action = "filters"
-        self.jobs.invalidate(("main", "games", "farm", "apm", "research", "research_options", "match_summary"))
+        self.jobs.invalidate(
+            ("main", "games", "farm", "apm", "research", "research_options", "match_summary")
+        )
         self.games.set_loading()
         self.match_summary.set_matches([])
         self.pending_jobs.clear()
@@ -749,7 +516,9 @@ class MainWindow(QMainWindow):
         match_id = self.match_summary.set_matches(matches)
         self.request_match_summary(match_id=match_id)
         if matches:
-            self.jobs.submit(self.path, "games", {"filters": self.current_filters.__dict__}, channel="games")
+            self.jobs.submit(
+                self.path, "games", {"filters": self.current_filters.__dict__}, channel="games"
+            )
         else:
             self.games.set_rows([])
 
@@ -782,9 +551,11 @@ class MainWindow(QMainWindow):
         self.jobs.invalidate(("match_summary",))
         self.match_summary.clear_summary()
         if match_id is None:
-            self.match_summary.clear_summary('No matches for the current filters.')
+            self.match_summary.clear_summary("No matches for the current filters.")
             return
-        self.jobs.submit(self.path, "game_summary", {"match_id": int(match_id)}, channel="match_summary")
+        self.jobs.submit(
+            self.path, "game_summary", {"match_id": int(match_id)}, channel="match_summary"
+        )
 
     def request_analysis(self, kind, payload, channel):
         if self.jobs.closed or not self.has_valid_player:
@@ -820,24 +591,3 @@ class MainWindow(QMainWindow):
         while QApplication.overrideCursor() is not None:
             QApplication.restoreOverrideCursor()
         super().closeEvent(event)
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Browse AoE2 replay analytics")
-    parser.add_argument("--db", default=None, help="Schema 7 SQLite database path")
-    args = parser.parse_args()
-    app = QApplication(sys.argv)
-    path = Path(args.db).expanduser().resolve() if args.db else DEFAULT_DB
-    if args.db is None:
-        try:
-            MatchDatabase(DEFAULT_DB)
-        except Exception as exc:
-            QMessageBox.critical(None, "Managed library unavailable", str(exc))
-            return 2
-    window = MainWindow(path, managed=args.db is None)
-    window.show()
-    return app.exec()
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

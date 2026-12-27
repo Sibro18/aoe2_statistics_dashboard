@@ -1,7 +1,11 @@
+from aoe2_replay.ui.shared.formatting import format_time
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QComboBox, QLabel, QScrollArea, QPushButton
 import pyqtgraph as pg
-from aoe2_replay.analytics.analytics import batches, format_time, format_delta
-from aoe2_replay.desktop.common import chart, draw, draw_brackets, summary, table, fill, spin, match_columns, BASE_HEADERS, TablePopout
+from aoe2_replay.analytics.analytics import batches
+from aoe2_replay.analytics.dashboard import research_timing_value
+from aoe2_replay.ui.shared.formatting import format_delta
+from aoe2_replay.ui.shared.common import chart, draw, draw_brackets, summary, table, fill, spin, BASE_HEADERS, TablePopout
+from aoe2_replay.ui.shared.formatting import match_columns
 
 class ResearchView(QWidget):
     def __init__(self):
@@ -93,10 +97,8 @@ class ResearchView(QWidget):
     def apply_analysis(self,result):
         data=self.tech.currentData() or (None,'',None); tech_id,name,category=data; key=self.timing.currentData()
         def research(m): return [r for r in m.researches if r.get('tech_id')==tech_id and r['tech_name']==name and (category is None or r.get('category')==category)]
-        # Repeated technology occurrences contribute one median per game.
-        from statistics import median
         def value(m):
-            values=[r[key] for r in research(m) if r[key] is not None]; return median(values) if values else None
+            return research_timing_value(m, tech_id, name, category, key)
         if result is None: groups=batches([m for m in self.matches if value(m) is not None],self.size.value(),value)
         else:
             from aoe2_replay.analytics.analytics import Batch

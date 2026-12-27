@@ -1,4 +1,4 @@
-"""Read-only access to the parser's schema 7 database."""
+"""Read-only access to schema 7 and schema 8 databases."""
 from dataclasses import dataclass, field
 from pathlib import Path
 import sqlite3
@@ -58,8 +58,9 @@ class Database:
         self.conn.execute('PRAGMA temp_store = MEMORY')
         self.conn.execute('PRAGMA cache_size = -32000')
         try:
-            if self.conn.execute('PRAGMA user_version').fetchone()[0] != 7:
-                raise ValueError('This database is not SQLite schema 7')
+            version = self.conn.execute('PRAGMA user_version').fetchone()[0]
+            if version not in (7, 8):
+                raise ValueError('This database is not SQLite schema 7 or 8')
             self.conn.execute('SELECT id FROM match_players LIMIT 1')
         except Exception:
             self.conn.close()
@@ -71,9 +72,21 @@ class Database:
     def players(self):
         has_external = any(row['name']=='aoe_user_id' for row in self.conn.execute('PRAGMA table_info(players)'))
         external = 'p.aoe_user_id' if has_external else 'NULL AS aoe_user_id'
-        return list(self._stream(self.conn.execute(f'''SELECT p.id, {external}, p.current_name, count(mp.id) AS games
+        has_checks = self.conn.execute('PRAGMA user_version').fetchone()[0] >= 8
+        checked = 'pc.last_checked_at' if has_checks and has_external else 'NULL'
+        join = 'LEFT JOIN profile_checks pc ON pc.aoe_user_id=p.aoe_user_id' if has_checks and has_external else ''
+        return list(self._stream(self.conn.execute(f'''SELECT p.id, {external}, p.current_name, count(mp.id) AS games,
+            {checked} AS last_checked_at
             FROM players p JOIN match_players mp ON mp.player_id=p.id
+            {join}
             GROUP BY p.id ORDER BY games DESC, p.current_name COLLATE NOCASE''')))
+
+    def last_checked_at(self, profile_id):
+        if self.conn.execute('PRAGMA user_version').fetchone()[0] < 8:
+            return None
+        row = self.conn.execute('SELECT last_checked_at FROM profile_checks WHERE aoe_user_id=?',
+                                (int(profile_id),)).fetchone()
+        return row[0] if row else None
 
     def game_summary_rows(self, match_id):
         """Return the complete match roster and metric rows through read-only queries."""

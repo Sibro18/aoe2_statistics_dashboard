@@ -2,8 +2,8 @@
 
 import unittest
 
-from aoe2_replay.replay.models import GameEvent, PlayerInfo, ReplayData
-from aoe2_replay.replay.research import research_attempts
+from aoe2_replay.parser.models import GameEvent, PlayerInfo, ReplayData
+from aoe2_replay.parser.research import research_attempts
 
 
 def research(ms, tech, *ids):

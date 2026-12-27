@@ -1,5 +1,9 @@
 # Parser and validation
 
+See the [public parser API](API.md) for a Python walkthrough, event payloads
+and limitations when building a separate visualization. The
+[example](../../examples/replay_events.py) reads a completed file directly.
+
 The [file CLI](../../src/aoe2_replay/cli/main.py) accepts a recording or a
 directory. Directory imports examine immediate `.aoe2record` files. Use
 `--all-players` for general collection. The legacy `--player` filter checks
@@ -11,12 +15,12 @@ save all human players in each accepted game.
 - A game is identified by the replay GUID, with a file hash fallback. Commands
   belong to the replay slot. The displayed player color can differ from it.
   The newest known name for a profile appears across its history.
-- The [loader](../../src/aoe2_replay/replay/loader.py) rejects restored,
+- The [loader](../../src/aoe2_replay/parser/loader.py) rejects restored,
   multi-chapter and incomplete recordings and games shorter than 13 minutes.
   See the [metric specification](TECHNICAL_SPECIFICATION.md) for calculation rules.
 - APM and eAPM cover full minutes only. Farm timings estimate placements from
   commands. Unit rankings measure requested queue amounts. A stored research
-  finish can be estimated. Schema 7 omits timing source, attempt status and the
+  finish can be estimated. Schema 8 omits timing source, attempt status and the
   incomplete farm flag. See [decoded evidence](REPLAY_EVIDENCE.md) and
   [known limitations](UNRESOLVED_PROBLEMS.md).
 - Reimporting a match can add missing participants. Use `--reanalyze` deliberately

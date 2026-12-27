@@ -1,10 +1,14 @@
 import os
 import sqlite3
-from contextlib import contextmanager
+import shlex
+import tempfile
+from functools import lru_cache
+from contextlib import closing, contextmanager
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 
-from aoe2_replay.replay.models import Analysis, ReplayData
+from aoe2_replay.parser import Analysis, ReplayData
 
 DEFAULT_DB = (
 	Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
@@ -14,18 +18,106 @@ DEFAULT_DB = (
 SCHEMA_SQL = Path(__file__).with_name("schema.sql").read_text()
 ANALYSIS_VERSION = "1.11"
 
+class SchemaUpgradeRequired(ValueError):
+	"""An existing schema 7 library needs an explicit upgrade before writes."""
+
 
 class MatchDatabase:
+	@staticmethod
+	@lru_cache(maxsize=1)
+	def _expected_schema():
+		mem = sqlite3.connect(":memory:")
+		try:
+			mem.executescript(SCHEMA_SQL)
+			return {r[0]: tuple(tuple(c) for c in mem.execute(f"PRAGMA table_xinfo({r[0]})"))
+					for r in mem.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+		finally:
+			mem.close()
+
+	@classmethod
+	def _validate_schema(cls, conn, version):
+		expected = cls._expected_schema()
+		if version == 7:
+			expected = {name: columns for name, columns in expected.items() if name != "profile_checks"}
+		actual = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+		if not set(expected) <= actual:
+			raise ValueError(f"Schema {version} database is missing tables")
+		for table, want in expected.items():
+			got = tuple(tuple(c) for c in conn.execute(f"PRAGMA table_xinfo({table})"))
+			if got != want:
+				raise ValueError(f"Schema {version} database has invalid {table} columns")
+		if version == 7 and "profile_checks" in actual:
+			raise ValueError("Schema 7 database unexpectedly has profile_checks")
+
 	def __init__(self, db_path: str | Path = DEFAULT_DB):
 		self.db_path = Path(db_path)
 		self.db_path.parent.mkdir(parents=True, exist_ok=True)
 		with self.connect() as conn:
-			if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
+			has_tables = conn.execute("SELECT 1 FROM sqlite_master WHERE type IN ('table','view')").fetchone()
+			version = conn.execute("PRAGMA user_version").fetchone()[0]
+			if not has_tables and version == 0:
 				conn.executescript(SCHEMA_SQL)
-			elif conn.execute("PRAGMA user_version").fetchone()[0] != 7:
-				raise ValueError(
-					f"Incompatible database {db_path}. Choose a new --db or rebuild explicitly."
+			elif version == 7:
+				raise SchemaUpgradeRequired(
+					f"Schema 7 database {db_path} is read-only. Run aoe2-replay --upgrade-db --db {shlex.quote(str(db_path))} to enable imports."
 				)
+			elif version != 8:
+				raise ValueError(
+					f"Incompatible database {db_path}. Choose a new --db or upgrade explicitly."
+				)
+			else:
+				self._validate_schema(conn, 8)
+
+	def record_profile_check(self, profile_id: int, checked_at: datetime) -> str:
+		if isinstance(profile_id, bool) or not isinstance(profile_id, int) or not 1 <= profile_id <= 2**63 - 1:
+			raise ValueError("Profile ID must be a positive integer")
+		if checked_at.tzinfo is None or checked_at.utcoffset() is None:
+			raise ValueError("Profile check time must include a timezone")
+		value = checked_at.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+		with self.connect() as conn:
+			conn.execute("""INSERT INTO profile_checks(aoe_user_id,last_checked_at) VALUES (?,?)
+				ON CONFLICT(aoe_user_id) DO UPDATE SET last_checked_at=
+				CASE WHEN excluded.last_checked_at > profile_checks.last_checked_at
+				THEN excluded.last_checked_at ELSE profile_checks.last_checked_at END""",
+				(profile_id, value))
+			return conn.execute("SELECT last_checked_at FROM profile_checks WHERE aoe_user_id=?",
+				(profile_id,)).fetchone()[0]
+
+	@classmethod
+	def upgrade_database(cls, path: str | Path) -> Path | None:
+		path = Path(path).expanduser().resolve()
+		if not path.is_file():
+			raise FileNotFoundError(f"Database does not exist: {path}")
+		with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+			conn.execute("BEGIN IMMEDIATE")
+			version = conn.execute("PRAGMA user_version").fetchone()[0]
+			if version == 8:
+				cls._validate_schema(conn, 8)
+				conn.rollback()
+				return None
+			if version != 7:
+				raise ValueError(f"Cannot upgrade schema {version}; expected schema 7")
+			cls._validate_schema(conn, 7)
+			# mkstemp atomically reserves a private sibling, so concurrent upgrades
+			# cannot overwrite a backup or each other's temporary file.
+			fd, backup_name = tempfile.mkstemp(prefix=path.name + ".schema7.", suffix=".db", dir=path.parent)
+			os.close(fd)
+			backup = Path(backup_name)
+			try:
+				try:
+					with closing(sqlite3.connect(path)) as source, closing(sqlite3.connect(backup)) as target:
+						source.backup(target)
+				except Exception:
+					backup.unlink(missing_ok=True)
+					raise
+				conn.execute("CREATE TABLE profile_checks(aoe_user_id INTEGER PRIMARY KEY, last_checked_at TEXT NOT NULL)")
+				conn.execute("PRAGMA user_version=8")
+				conn.commit()
+			except Exception:
+				conn.rollback()
+				# Keep the backup for recovery and inspection.
+				raise
+		return backup
 
 	@contextmanager
 	def connect(self):

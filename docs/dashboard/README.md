@@ -6,6 +6,13 @@ the standalone viewer and its chart requirements.
 
 ## Reading the results
 
+Select a player to see **Last checked** in local time with the time zone.
+This is the last successful profile history check. **Unknown** means there
+is no saved check time, including when browsing a Schema 7 library. The field
+is hidden for **All Players (Population)**. Open the import and profile tools
+to see collection results for individual IDs, including those with no games.
+An empty check does not add a player to the list.
+
 The **Games** view lists the current filtered games with date, player, rating,
 duration, map, result, median eAPM and opponent rating. Team games show the
 average Elo of recorded human participants on each identified side; unknown
@@ -41,6 +48,7 @@ they do not count units actually produced or surviving.
   takes the average within each game and then the median across the batch.
   Research timing uses one median per game for a repeated technology. Ties
   can produce fewer than four timing buckets in the win-rate chart.
-- [Read queries](../../src/aoe2_replay/storage/reader.py) use read-only connections.
-  [Background jobs](../../src/aoe2_replay/desktop/jobs.py) discard superseded
-  requests. [Ingestion](../ingestion.md) owns database writes.
+- [Dashboard queries](../../src/aoe2_replay/application/queries/) open
+  [read-only connections](../../src/aoe2_replay/storage/reader.py).
+  When you switch filters or libraries, [background jobs](../../src/aoe2_replay/ui/workers/jobs.py)
+  discard superseded results. [Ingestion](../ingestion.md) owns database writes.

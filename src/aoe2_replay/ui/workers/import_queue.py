@@ -7,34 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
-from aoe2_replay.application.ingestion import AnomalousReplayError, import_replay
-from aoe2_replay.replay.loader import UnsupportedReplay
-from aoe2_replay.storage.writer import MatchDatabase
-
-
-def _import_one(library: str, replay_path: str) -> dict:
-    try:
-        writer = MatchDatabase(library)
-        result = import_replay(replay_path, writer)
-    except UnsupportedReplay as exc:
-        return {"status": "unsupported", "reason": str(exc)}
-    except AnomalousReplayError as exc:
-        return {"status": "rejected", "reason": str(exc)}
-    except Exception as exc:
-        return {"status": "failed", "reason": str(exc)}
-    summary = {}
-    if result.match_id is not None:
-        try:
-            summary = writer.match_summary(result.match_id)
-        except Exception as exc:
-            summary = {"summary_error": str(exc)}
-    return {
-        "status": result.status,
-        "match_id": result.match_id,
-        "match_uuid": result.match_uuid,
-        "summary": summary,
-    }
-
+from aoe2_replay.application.library import import_one as _import_one
 
 class ImportQueue(QObject):
     item_done = Signal(str, str, dict)

@@ -1,9 +1,9 @@
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QTableWidget, QTableWidgetItem, QHeaderView, QSpinBox, QDialog, QVBoxLayout, QPushButton
+from PySide6.QtWidgets import QTableWidget, QTableWidgetItem, QHeaderView, QSpinBox, QDialog, QVBoxLayout
 from PySide6.QtCore import QTimer
 from shiboken6 import isValid
 import pyqtgraph as pg
-from aoe2_replay.analytics.analytics import format_time, format_delta
+from aoe2_replay.ui.shared.formatting import format_time, format_delta, outcome
 
 class TimeAxis(pg.AxisItem):
     def tickStrings(self, values, scale, spacing):
@@ -160,24 +160,10 @@ def spin():
     s = QSpinBox(); s.setRange(5, 1000); s.setValue(100); s.setSuffix(' games / batch'); return s
 
 
-def outcome(value):
-    return {1: 'WIN', 0: 'LOSS', None: 'UNKNOWN'}.get(value, 'UNKNOWN')
-
-
 def person(p):
     return f'{p.name} ({p.elo if p.elo is not None else "Unrated"}, {p.civ}) · {outcome(p.winner)}'
 
 
-def match_columns(m):
-    opponent_elos=tuple(sorted((o.elo for o in m.opponents if o.elo is not None)))
-    return [
-        {'text':m.played_at,'sort':m.played_at}, m.player.name,
-        {'text':m.player.elo if m.player.elo is not None else 'Unrated','sort':m.player.elo},
-        {'text':format_time(m.duration_ms),'sort':m.duration_ms}, m.map_name,
-        f'{m.player.civ} vs ' + (', '.join(o.civ for o in m.opponents) or 'Unknown'),
-        {'text':', '.join(str(o.elo) if o.elo is not None else 'Unrated' for o in m.opponents) or 'Unknown','sort':opponent_elos if opponent_elos else None},
-        {'text':outcome(m.player.winner),'sort':m.player.winner},
-    ]
 
 BASE_HEADERS = ['Date', 'Player', 'Player Elo', 'Duration', 'Map', 'Matchup', 'Opponent Elo', 'Result']
 

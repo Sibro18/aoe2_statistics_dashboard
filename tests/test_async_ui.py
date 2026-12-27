@@ -4,9 +4,10 @@ import unittest
 from pathlib import Path
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication
-from aoe2_replay.desktop.main import MainWindow
-from aoe2_replay.desktop.common import match_columns, BASE_HEADERS
-from aoe2_replay.desktop.jobs import child_job
+from aoe2_replay.ui.features.dashboard.window import MainWindow
+from aoe2_replay.ui.shared.formatting import match_columns
+from aoe2_replay.ui.shared.common import BASE_HEADERS
+from aoe2_replay.ui.workers.jobs import child_job
 from tests.test_db import SCHEMA
 
 EMPTY_SCHEMA='''PRAGMA user_version=7; CREATE TABLE players(id INTEGER PRIMARY KEY,current_name TEXT); CREATE TABLE match_players(id INTEGER PRIMARY KEY,player_id INTEGER);'''

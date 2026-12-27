@@ -2,7 +2,7 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QHBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
-from aoe2_replay.analytics.analytics import format_time
+from aoe2_replay.ui.shared.formatting import format_time
 
 
 class TypedItem(QTableWidgetItem):

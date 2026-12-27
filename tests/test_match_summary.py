@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QApplication
 from aoe2_replay.analytics.match_summary import game_summary
 from aoe2_replay.storage.writer import MatchDatabase
 from aoe2_replay.storage.reader import Database
-from aoe2_replay.desktop.match_summary_view import MatchSummaryView
+from aoe2_replay.ui.features.dashboard.match_summary_view import MatchSummaryView
 
 class MatchSummaryTests(unittest.TestCase):
     @classmethod

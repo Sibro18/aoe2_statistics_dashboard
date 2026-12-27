@@ -5,7 +5,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-import aoe2rec_py
+from aoe2_replay.parser.tools import raw_recording
 
 
 def inventory(value):
@@ -26,7 +26,7 @@ def inventory(value):
 
 
 def export_recording(recording, output, inventory_file):
-	decoded = aoe2rec_py.parse_rec(recording.read_bytes())
+	decoded = raw_recording(recording)
 	if output:
 		with output.open("w", encoding="utf-8") as handle:
 			# JSON represents library tuples as arrays. Values and field order are retained.

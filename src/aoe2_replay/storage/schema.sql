@@ -7,6 +7,11 @@ CREATE TABLE players (
 	created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE profile_checks (
+	aoe_user_id INTEGER PRIMARY KEY,
+	last_checked_at TEXT NOT NULL
+);
+
 CREATE TABLE maps (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	map_id INTEGER UNIQUE,
@@ -106,5 +111,5 @@ CREATE TABLE epoch_top_units (
 	UNIQUE(match_player_id,epoch_name,unit_id)
 );
 
-PRAGMA user_version = 7;
+PRAGMA user_version = 8;
 COMMIT;

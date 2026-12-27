@@ -46,7 +46,7 @@ class EvidenceExportTests(unittest.TestCase):
 			path.write_bytes(b"not a replay")
 			with (
 				patch(
-					"aoe2_replay.cli.replay_evidence.aoe2rec_py.parse_rec", side_effect=ValueError("invalid")
+					"aoe2_replay.parser.tools.aoe2rec_py.parse_rec", side_effect=ValueError("invalid")
 				),
 				self.assertRaisesRegex(ValueError, "invalid"),
 			):

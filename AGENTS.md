@@ -6,7 +6,8 @@ Start unified work from this repository root. Read [the project snapshot](docs/P
 
 ## Team workflow
 
-- The main thread is the team lead and reviewer (GPT-6.1 Terra, high).
+- The main thread is the team lead and reviewer. The project selects the
+  lead model and reasoning effort in [.codex/config.toml](.codex/config.toml).
   Inspect both sides of any shared contract, define the smallest useful change,
   list owned paths and acceptance tests, and review the resulting diff.
 - For feature implementation and fixes, delegate to **one** `replay_coder`
@@ -30,7 +31,10 @@ Start unified work from this repository root. Read [the project snapshot](docs/P
   check any expected GUID, analyze and validate every human perspective before
   saving a game atomically. Preserve duplicate handling and explicit reanalysis.
   Keep network calls and decoding off the Qt thread. Notify readers after commit.
-- [Schema 7](src/aoe2_replay/storage/schema.sql) is the current contract.
+- [Schema 8](src/aoe2_replay/storage/schema.sql) is the current write contract.
+  Keep Schema 7 readable. Upgrade only through the explicit, backed-up
+  `aoe2-replay --upgrade-db` command. Record successful profile checks by
+  external ID, including empty results. Keep game dates independent.
   The ingestion writer alone may initialize or write an app-managed library.
   Dashboard queries and externally browsed databases stay read-only. Never use
   a user's library for tests or silently rebuild an incompatible database.

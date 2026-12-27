@@ -1,5 +1,5 @@
 # The main thread leads architecture and review. See ../AGENTS.md.
-model = "gpt-6.1-terra"
+model = "gpt-6.3-astra"
 model_reasoning_effort = "high"
 
 [agents]

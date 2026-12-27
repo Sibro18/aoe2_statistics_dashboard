@@ -1,7 +1,7 @@
 """Four-table roster comparison for one selected game."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QHeaderView, QLabel, QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QSizePolicy
-from aoe2_replay.analytics.analytics import format_time
+from aoe2_replay.ui.shared.formatting import format_time
 
 class SummaryItem(QTableWidgetItem):
     def __init__(self, text, raw=None):

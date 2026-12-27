@@ -7,11 +7,12 @@ from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtCore import QEventLoop, QTimer, QMimeData, QPointF, Qt, QUrl
+from PySide6.QtGui import QDropEvent
 from PySide6.QtWidgets import QApplication
 
-from aoe2_replay.desktop.import_queue import ImportQueue
-from aoe2_replay.desktop.main import MainWindow
+from aoe2_replay.ui.workers.import_queue import ImportQueue
+from aoe2_replay.ui.features.dashboard.window import MainWindow
 from tests.test_db import SCHEMA
 
 
@@ -49,11 +50,41 @@ class DesktopImportTests(unittest.TestCase):
         conn.executescript(SCHEMA)
         conn.close()
 
+    def test_drag_and_drop_enqueues_only_replay_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "managed.db"
+            self.create_db(db)
+            replay = Path(tmp) / "sample.aoe2record"
+            replay.write_bytes(b"mock replay")
+            ignored = Path(tmp) / "notes.txt"
+            ignored.write_text("not a replay", encoding="utf-8")
+            with patch("aoe2_replay.ui.features.dashboard.window.DEFAULT_DB", db):
+                window = MainWindow(db, managed=True)
+            window.show()
+            self.wait_window(window)
+
+            fake = FakeExecutor()
+            window.import_queue.executor.shutdown(wait=False, cancel_futures=True)
+            window.import_queue.executor = fake
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(str(replay)), QUrl.fromLocalFile(str(ignored))])
+            event = QDropEvent(QPointF(10, 10), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+            window.dropEvent(event)
+
+            self.assertTrue(event.isAccepted())
+            self.assertEqual(len(fake.submitted), 1)
+            self.assertEqual(fake.submitted[0][1][1], str(replay.resolve()))
+            self.assertTrue(window.cancel_import_button.isEnabled())
+            window.close()
+            self.assertTrue(fake.closed)
+
     def test_explicit_database_is_read_only_until_managed_switch_succeeds(self):
         with tempfile.TemporaryDirectory() as tmp:
             external = Path(tmp) / "external.db"
             self.create_db(external)
-            with patch("aoe2_replay.desktop.main.DEFAULT_DB", Path(tmp) / "managed.db"):
+            with patch(
+                "aoe2_replay.ui.features.dashboard.window.DEFAULT_DB", Path(tmp) / "managed.db"
+            ):
                 window = MainWindow(external, managed=False)
             window.show()
             self.wait_window(window)
@@ -79,7 +110,7 @@ class DesktopImportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "managed.db"
             self.create_db(db)
-            with patch("aoe2_replay.desktop.main.DEFAULT_DB", db):
+            with patch("aoe2_replay.ui.features.dashboard.window.DEFAULT_DB", db):
                 window = MainWindow(db, managed=True)
             self.wait_window(window)
             calls = []
@@ -139,12 +170,15 @@ class DesktopImportTests(unittest.TestCase):
             self.assertTrue(completed)
             queue.close()
             self.assertTrue(fake.closed)
+            queue._future_done.emit("/tmp/late.aoe2record", done)
+            self.app.processEvents()
+            self.assertEqual(len(outcomes), 1)
 
     def test_newest_import_summary_is_selected_and_plain_text(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "managed.db"
             self.create_db(db)
-            with patch("aoe2_replay.desktop.main.DEFAULT_DB", db):
+            with patch("aoe2_replay.ui.features.dashboard.window.DEFAULT_DB", db):
                 window = MainWindow(db, managed=True)
             self.wait_window(window)
             summary = {
@@ -166,7 +200,7 @@ class DesktopImportTests(unittest.TestCase):
                 {"status": "imported", "match_id": 4, "match_uuid": "g", "summary": summary},
             )
             self.assertEqual(window.import_results.currentData(), 0)
-            with patch("aoe2_replay.desktop.main.QMessageBox") as message_box:
+            with patch("aoe2_replay.ui.features.dashboard.imports.QMessageBox") as message_box:
                 window.open_imported_match()
             box = message_box.return_value
             self.assertEqual(

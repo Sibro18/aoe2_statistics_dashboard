@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from aoe2rec_py import RecSummary
+from aoe2_replay.parser.tools import recorded_chat
 
 
 def main():
@@ -11,8 +11,7 @@ def main():
 	cli.add_argument("path", type=Path, help="Recording or directory")
 	path = cli.parse_args().path
 	for file in sorted(path.glob("*.aoe2record")) if path.is_dir() else [path]:
-		with file.open("rb") as stream:
-			messages = RecSummary(stream).get_chat()
+		messages = recorded_chat(file)
 		print(f"{file.name} ({len(messages)} messages)")
 		for message in messages:
 			print(message.timestamp, message.player, message.message)

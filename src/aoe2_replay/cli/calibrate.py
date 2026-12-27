@@ -8,10 +8,9 @@ from contextlib import closing
 from pathlib import Path
 from statistics import median
 
-from aoe2_replay.replay.catalog import TECH_CATALOG
-from aoe2_replay.replay.constants import BUILDING_FARM
+from aoe2_replay.parser import load_replay
+from aoe2_replay.parser.tools import is_farm_order, technology, technology_records
 from aoe2_replay.storage.writer import DEFAULT_DB
-from aoe2_replay.replay.loader import load_replay
 
 ROOT = Path.cwd()
 
@@ -20,7 +19,7 @@ def key(name):
 	return re.sub("[^a-z0-9]", "", name.split("(")[0].lower())
 
 
-TECH_IDS = {key(v[0]): k for k, v in TECH_CATALOG.items()}
+TECH_IDS = {key(name): tech_id for tech_id, name, _, _ in technology_records()}
 TECH_IDS.update(blastfurnance=75, halbardier=429, sancity=231)
 
 
@@ -134,7 +133,7 @@ def all_farm_orders(db, pid, path):
 			return [
 				e.time_ms
 				for e in replay.events
-				if e.cmd_type == "Build" and e.payload.get("building_id") == BUILDING_FARM
+				if is_farm_order(e)
 			]
 	raise ValueError(f"Recording and database disagree for {path}")
 
@@ -178,7 +177,7 @@ def compare(db, text, player, files, verbose=False, replays=None):
 			)
 			actual[tech] = (end, source, requested, start)
 		for tech, (click, finish) in upgrades.items():
-			name = TECH_CATALOG[tech][0]
+			name = technology(tech)[0]
 			end, source, requested, start = actual.pop(tech, (None,) * 4)
 			last_click = clicks.get(tech)
 			if last_click is not None:
@@ -202,7 +201,7 @@ def compare(db, text, player, files, verbose=False, replays=None):
 				print("  excluded inconsistent timing", name)
 				continue
 			error = abs(end - finish)
-			if TECH_CATALOG[tech][1] == "age":
+			if technology(tech)[1] == "age":
 				ages.append(error)
 			elif source == "automatic":
 				automatic.append(error)
@@ -217,7 +216,7 @@ def compare(db, text, player, files, verbose=False, replays=None):
 		if upgrades:
 			unlisted += len(actual)
 			for tech in actual:
-				print("  unlisted completion", TECH_CATALOG[tech][0])
+				print("  unlisted completion", technology(tech)[0])
 		orders = dict(
 			db.execute(
 				"SELECT farm_no,issued_at_ms FROM farm_timings WHERE match_player_id=?", (pid,)

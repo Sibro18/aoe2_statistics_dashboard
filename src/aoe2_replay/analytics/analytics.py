@@ -46,24 +46,6 @@ def _chronology_key(match):
     return (match.played_at or '', match.match_id, getattr(match, 'match_player_id', 0) or 0)
 
 
-def format_time(ms: float | None) -> str:
-    if ms is None:
-        return '—'
-    seconds = int(ms // 1000)
-    hours, seconds = divmod(seconds, 3600)
-    minutes, seconds = divmod(seconds, 60)
-    return f'{hours}:{minutes:02d}:{seconds:02d}' if hours else f'{minutes:02d}:{seconds:02d}'
-
-
-def format_delta(ms: float | None) -> str:
-    if ms is None:
-        return '—'
-    seconds = round(abs(ms) / 1000)
-    sign = '+' if ms > 0 else '-' if ms < 0 else ''
-    minutes, seconds = divmod(seconds, 60)
-    return f'{sign}{minutes}m {seconds:02d}s' if minutes else f'{sign}{seconds}s'
-
-
 def farm_win_loss(matches, farm_no):
     wins = [m.farms[farm_no] for m in matches if m.player.winner == 1 and farm_no in m.farms]
     losses = [m.farms[farm_no] for m in matches if m.player.winner == 0 and farm_no in m.farms]
@@ -147,7 +129,7 @@ def research_quartiles(matches, tech_id, category, timing, tech_name=None):
     result=[]
     for i,bucket in sorted(buckets.items()):
         values=[v for v,outs in bucket for _ in outs]; wins=sum(sum(outs) for _,outs in bucket); n=len(values)
-        low,high=min(values),max(values); label=f'Q{i+1} {format_time(low)}–{format_time(high)}'
+        low,high=min(values),max(values); label=f'Q{i+1}'
         result.append(ResearchQuartile(label,low,high,n,wins,wins/n*100 if n else None))
     return result, (median(win_values) if win_values else None,len(win_values),median(loss_values) if loss_values else None,len(loss_values))
 

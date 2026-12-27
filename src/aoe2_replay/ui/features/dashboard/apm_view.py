@@ -2,7 +2,8 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QCheckBox, QLab
 from PySide6.QtCore import Qt
 import pyqtgraph as pg
 from aoe2_replay.analytics.analytics import batches, win_loss_metric, apm_buckets
-from aoe2_replay.desktop.common import chart, draw, draw_brackets, set_categorical_bounds, summary, table, fill, spin, match_columns, BASE_HEADERS, TablePopout
+from aoe2_replay.ui.shared.common import chart, draw, set_categorical_bounds, summary, table, fill, spin, BASE_HEADERS, TablePopout
+from aoe2_replay.ui.shared.formatting import match_columns
 
 class ApmView(QWidget):
     def __init__(self):

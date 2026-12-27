@@ -5,9 +5,7 @@ from pathlib import Path
 from typing import TypeAlias
 from uuid import UUID
 
-from aoe2_replay.replay.analyzers import analyze
-from aoe2_replay.replay.loader import load_replay, select_player
-from aoe2_replay.replay.models import Analysis, ReplayData
+from aoe2_replay.parser import Analysis, ReplayData, analyze, load_replay, select_player
 from aoe2_replay.storage.writer import MatchDatabase
 
 AnalysisPair: TypeAlias = tuple[ReplayData, Analysis]

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QApplication
 
-from aoe2_replay.desktop.games_view import GamesView, TypedItem
+from aoe2_replay.ui.features.dashboard.games_view import GamesView, TypedItem
 from aoe2_replay.storage.reader import Database, Filters
 from aoe2_replay.storage.writer import MatchDatabase
 

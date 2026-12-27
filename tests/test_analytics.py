@@ -1,6 +1,7 @@
 import unittest
 from dataclasses import dataclass
-from aoe2_replay.analytics.analytics import batches, format_time, format_delta, apm_buckets, farm_win_loss, farm_value, farm_batch_winrates, farm_win_loss_values, research_quartiles, elo_bracket_groups
+from aoe2_replay.ui.shared.formatting import format_time, format_delta
+from aoe2_replay.analytics.analytics import batches, apm_buckets, farm_win_loss, farm_value, farm_batch_winrates, farm_win_loss_values, research_quartiles, elo_bracket_groups
 from aoe2_replay.storage.reader import Match, Person
 
 @dataclass

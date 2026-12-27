@@ -4,9 +4,9 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from aoe2_replay.replay.analyzers import analyze
+from aoe2_replay.parser.analyzers import analyze
 from aoe2_replay.storage.writer import MatchDatabase
-from aoe2_replay.replay.models import GameEvent, PlayerInfo, ReplayData
+from aoe2_replay.parser.models import GameEvent, PlayerInfo, ReplayData
 from aoe2_replay.cli.calibrate import compare, reviews, time_matches
 
 

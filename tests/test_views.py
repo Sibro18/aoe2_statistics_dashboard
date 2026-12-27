@@ -6,11 +6,11 @@ from PySide6.QtCore import Qt, QPoint
 from PySide6.QtTest import QTest
 import pyqtgraph as pg
 from aoe2_replay.storage.reader import Match, Person
-from aoe2_replay.desktop.farms_view import FarmsView
+from aoe2_replay.ui.features.dashboard.farms_view import FarmsView
 from aoe2_replay.analytics.analytics import Batch
-from aoe2_replay.desktop.common import chart, draw
-from aoe2_replay.desktop.apm_view import ApmView
-from aoe2_replay.desktop.research_view import ResearchView
+from aoe2_replay.ui.shared.common import chart, draw
+from aoe2_replay.ui.features.dashboard.apm_view import ApmView
+from aoe2_replay.ui.features.dashboard.research_view import ResearchView
 
 class ViewRegressionTests(unittest.TestCase):
     @classmethod
@@ -143,9 +143,9 @@ class ViewRegressionTests(unittest.TestCase):
 
     def test_real_win_loss_rows_keep_badges_and_research_popout_clears(self):
         from PySide6.QtGui import QColor
-        from aoe2_replay.desktop.jobs import _match_columns
+        from aoe2_replay.ui.shared.formatting import match_columns
         games=[Match(i,i,f'2026-01-0{i}',1000,'Arabia',Person('p','c',1200,winner),apm={'apm_median':i}) for i,winner in ((1,1),(2,0))]
-        apm=ApmView(); apm.apply_analysis({'series':{},'brackets':{},'table_rows':[_match_columns(m)+[m.apm['apm_median']] for m in games], 'buckets':[], 'winloss':{'apm_median':(1,1,2,1),'eapm_median':(None,0,None,0)}})
+        apm=ApmView(); apm.apply_analysis({'series':{},'brackets':{},'table_rows':[match_columns(m)+[m.apm['apm_median']] for m in games], 'buckets':[], 'winloss':{'apm_median':(1,1,2,1),'eapm_median':(None,0,None,0)}})
         apm.open_popout()
         for widget in (apm.table,apm.popout.copy):
             self.assertEqual(widget.item(0,7).text(),'WIN'); self.assertEqual(widget.item(0,7).foreground().color(),QColor(Qt.GlobalColor.darkGreen))
@@ -156,7 +156,7 @@ class ViewRegressionTests(unittest.TestCase):
         apm.close(); research.close()
 
     def test_apm_and_research_tables_sort_each_column_and_popout_copies_roles(self):
-        from aoe2_replay.desktop.common import fill, TablePopout
+        from aoe2_replay.ui.shared.common import fill, TablePopout
         headers=['Date','Player','Player Elo','Duration','Map','Matchup','Opponent Elo','Result','Extra A','Extra B','Extra C']
         keys=[
             ['2026-01-02','2026-01-01',None],['zeta','alpha',None],[10,9,None],[3600000,3540000,None],
@@ -214,14 +214,14 @@ class ViewRegressionTests(unittest.TestCase):
         apm.popout.close(); research.close(); apm.close()
 
     def test_outcome_contrast_and_apm_splitter_bucket_popout(self):
-        from aoe2_replay.desktop.common import fill
+        from aoe2_replay.ui.shared.common import fill
         from PySide6.QtGui import QColor
         apm=ApmView(); self.assertEqual(len(apm.findChildren(QSplitter)),1); self.assertEqual(apm.splitter.count(),2)
         fill(apm.table,[['WIN'],['LOSS']]); self.assertEqual(apm.table.item(0,0).foreground().color(),QColor(Qt.GlobalColor.darkGreen)); self.assertEqual(apm.table.item(1,0).foreground().color(),QColor(Qt.GlobalColor.darkRed))
         apm.open_bucket_popout(); self.assertIsNotNone(apm.bucket_popout); apm.bucket_popout.close(); apm.close()
 
     def test_large_cached_popout_open_returns_and_first_paint_under_100ms(self):
-        from aoe2_replay.desktop.common import table, fill, TablePopout
+        from aoe2_replay.ui.shared.common import table, fill, TablePopout
         source=table(['Date','Value']); rows=[[f'2026-01-{i%28+1:02d}',i] for i in range(3000)]
         fill(source,rows,True); pop=TablePopout(source); start=time.perf_counter(); pop.update_rows(source); pop.show(); self.app.processEvents(); elapsed=(time.perf_counter()-start)*1000
         self.assertEqual(pop.copy.rowCount(),3000); self.assertLess(elapsed,100.0); pop.close(); source.close()

@@ -1,8 +1,10 @@
+from aoe2_replay.ui.shared.formatting import format_time
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox, QLabel, QStackedWidget
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor, QFont
-from aoe2_replay.analytics.analytics import batches, format_time, farm_value, farm_batch_winrates, farm_win_loss_values, elo_bracket_groups
-from aoe2_replay.desktop.common import chart, draw, draw_brackets, summary, table, fill, spin, person
+from aoe2_replay.analytics.analytics import batches, farm_value, farm_batch_winrates, farm_win_loss_values
+from aoe2_replay.analytics.dashboard import farm_statistics
+from aoe2_replay.ui.shared.common import chart, draw, draw_brackets, summary, table, fill, spin, person
 
 class FarmsView(QWidget):
     def __init__(self):
@@ -52,11 +54,12 @@ class FarmsView(QWidget):
         if not self.matches: self.header.setText('No matches for the current filters.'); fill(self.table,[]); return
         m=self.matches[self.index]; self.header.setText(f'{person(m.player)}\n{m.map_name}  |  {m.played_at}  |  Duration {format_time(m.duration_ms)}\nvs  {"; ".join(person(o) for o in m.opponents) or "Unknown opponent"}')
         rows=[]; previous=None
+        stats = self.farm_stats if self.farm_stats is not None else (
+            farm_statistics(self.matches) if self.async_request is None else None
+        )
         for number, value in sorted(m.farms.items()):
-            if self.farm_stats is not None: med,n=self.farm_stats[number]
-            elif self.async_request is not None: med,n=None,0
-            else:
-                vals=[x.farms[number] for x in self.matches if number in x.farms]; med=median(vals) if vals else None; n=len(vals)
+            if stats is not None: med,n=stats[number]
+            else: med,n=None,0
             rows.append([number,format_time(value),f'{(value-previous)/1000:+.1f}s' if previous is not None else '—',f'{(value-med)/1000:+.1f} (n={n})' if med is not None else '—']); previous=value
         fill(self.table,rows)
     def update_trend(self):
@@ -82,4 +85,3 @@ class FarmsView(QWidget):
         draw(self.winplot,[('Winrate (%)',wr)])
         delta='—' if w is None or l is None else f'{(w-l)/1000:+.0f}s'
         self.winsummary.setText(f'{name} median: Wins = {format_time(w)} (n={wn}) vs. Losses = {format_time(l)} (n={ln}) | Wins minus losses: {delta}. Descriptive association; does not imply causation.')
-from statistics import median

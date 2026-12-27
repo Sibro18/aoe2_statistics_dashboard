@@ -4,8 +4,7 @@ import sqlite3
 from pathlib import Path
 
 from aoe2_replay.storage.writer import DEFAULT_DB, MatchDatabase
-from aoe2_replay.replay.loader import UnsupportedReplay, select_player
-from aoe2_replay.replay.models import Analysis, ReplayData
+from aoe2_replay.parser import Analysis, ReplayData, UnsupportedReplay, select_player
 from aoe2_replay.application.ingestion import AnomalousReplayError, import_replay
 
 
@@ -113,18 +112,19 @@ def import_path(
 	return errors
 
 
-def main():
-	cli = argparse.ArgumentParser(description="Analyze AoE2 DE replay performance")
+def main(argv=None):
+	cli = argparse.ArgumentParser(description="Analyze AoE2 DE replay performance", allow_abbrev=False)
+	cli.add_argument("--upgrade-db", action="store_true", help="explicitly upgrade schema 7 to 8 and make a backup")
 	cli.add_argument(
 		"path",
 		nargs="?",
-		default=Path("replays"),
+		default=None,
 		help="Replay file or directory",
 	)
 	selection = cli.add_mutually_exclusive_group()
 	selection.add_argument(
 		"--player",
-		default="Sibro",
+		default=None,
 		help="Require this player and print their report. Store all human participants.",
 	)
 	selection.add_argument(
@@ -136,12 +136,19 @@ def main():
 	cli.add_argument(
 		"--reanalyze", action="store_true", help="Replace metrics for existing matches"
 	)
-	args = cli.parse_args()
+	args = cli.parse_args(argv)
 	try:
+		if args.upgrade_db:
+			if args.path is not None or args.player is not None or args.all_players or args.reanalyze:
+				cli.error("--upgrade-db cannot be combined with replay import options")
+			path = args.db
+			backup = MatchDatabase.upgrade_database(path)
+			print("Database already uses schema 8" if backup is None else f"Upgraded database. Schema 7 backup: {backup}")
+			return 0
 		return int(
 			import_path(
-				args.path,
-				None if args.all_players else args.player,
+				args.path or Path("replays"),
+				None if args.all_players else (args.player or "Sibro"),
 				args.db,
 				reanalyze=args.reanalyze,
 			)

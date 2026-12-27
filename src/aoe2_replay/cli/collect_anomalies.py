@@ -6,8 +6,7 @@ import sqlite3
 from pathlib import Path
 
 ROOT = Path.cwd()
-from aoe2_replay.replay.analyzers import analyze
-from aoe2_replay.replay.loader import load_replay
+from aoe2_replay.parser import analyze, load_replay
 
 from aoe2_replay.storage.writer import DEFAULT_DB
 DEFAULT_SOURCE = ROOT / 'replays'

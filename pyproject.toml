@@ -14,8 +14,8 @@ desktop = ["PySide6>=6.5,<7", "pyqtgraph>=0.13,<1"]
 
 [project.scripts]
 aoe2-replay = "aoe2_replay.cli.main:main"
-aoe2-replay-fetch = "aoe2_replay.sources.worlds_edge:main"
-aoe2-replay-desktop = "aoe2_replay.desktop.main:main"
+aoe2-replay-fetch = "aoe2_replay.cli.fetch:main"
+aoe2-replay-desktop = "aoe2_replay.ui.shell.main:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
